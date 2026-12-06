@@ -1,0 +1,33 @@
+:root {
+  --font-sans: 'Inter', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'SFMono-Regular', ui-monospace, Menlo, monospace;
+
+  --surface-glass: rgba(246, 248, 251, 0.92);
+  --surface-solid: #ffffff;
+  --surface-muted: #e8edf3;
+  --surface-dark: #141923;
+
+  --ink-primary: #141923;
+  --ink-secondary: #4a5568;
+  --ink-muted: #718096;
+  --ink-inverse: #f8fafc;
+
+  --accent-orange: #ff6b00;
+  --accent-orange-hover: #e55d00;
+  --accent-orange-soft: rgba(255, 107, 0, 0.12);
+  --accent-blue: #1d6fd6;
+  --accent-green: #16a34a;
+  --accent-red: #dc2626;
+  --accent-amber: #d97706;
+
+  --border-subtle: rgba(20, 25, 35, 0.1);
+  --border-strong: rgba(20, 25, 35, 0.2);
+
+  --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.08);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.14);
+  --shadow-lg: 0 18px 44px rgba(15, 23, 42, 0.22);
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+}
