@@ -26,8 +26,8 @@ export function createInitialMilestones(): MilestoneTask[] {
     {
       id: 'm1_distill',
       stage: 1,
-      labelZh: '建成常压分馏塔并连通抽油机产出成品油',
-      labelEn: 'Connect Pumpjack to Atmospheric Distillation Tower',
+      labelZh: '建成常压分馏塔并用「智能连管 (P)」连通抽油机',
+      labelEn: 'Build Distiller & auto-route Smart Pipe (P) from Pumpjack',
       current: 0,
       target: 1,
       completed: false,

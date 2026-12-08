@@ -101,13 +101,16 @@ export function resolveConnectionFluid(
 ): FluidType | null {
   if (fromPort.direction !== 'out' || toPort.direction !== 'in') return null;
 
-  let outFluid: FluidType | undefined = fromPort.produces ?? fromBuilding.assignedFluid;
+  const outFluid: FluidType | undefined = fromPort.produces ?? fromBuilding.assignedFluid;
   const targetAccepted = toBuilding.assignedFluid
     ? toPort.accepts.filter((f) => f === toBuilding.assignedFluid)
     : toPort.accepts;
 
   if (!outFluid) {
-    // Generic source (e.g. empty storage tank) can inherit if both only match one common type, otherwise wait until primed
+    // Allow unprimed generic source (storage tank / booster) if target has a single unique fluid
+    if (targetAccepted.length === 1 && fromPort.accepts.includes(targetAccepted[0])) {
+      return targetAccepted[0];
+    }
     return null;
   }
 
@@ -115,6 +118,129 @@ export function resolveConnectionFluid(
     return null;
   }
   return outFluid;
+}
+
+export interface PortCompatibilityResult {
+  compatible: boolean;
+  fluid: FluidType | null;
+  fromBuildingId: string;
+  fromPortId: string;
+  toBuildingId: string;
+  toPortId: string;
+}
+
+/**
+ * Checks whether any two ports (in either OUT->IN or IN->OUT click order)
+ * can be connected via a smart pipeline, and returns the canonical OUT->IN orientation & fluid.
+ */
+export function checkPortCompatibility(
+  buildings: BuildingInstance[],
+  pipes: PipeEdge[],
+  aBuildingId: string,
+  aPortId: string,
+  bBuildingId: string,
+  bPortId: string
+): PortCompatibilityResult | null {
+  if (aBuildingId === bBuildingId) return null;
+  const bA = buildings.find((b) => b.id === aBuildingId);
+  const bB = buildings.find((b) => b.id === bBuildingId);
+  if (!bA || !bB) return null;
+
+  const portA = BUILDING_CATALOG[bA.kind].ports.find((p) => p.id === aPortId);
+  const portB = BUILDING_CATALOG[bB.kind].ports.find((p) => p.id === bPortId);
+  if (!portA || !portB) return null;
+  if (portA.direction === portB.direction) return null;
+
+  const fromB = portA.direction === 'out' ? bA : bB;
+  const fromPort = portA.direction === 'out' ? portA : portB;
+  const toB = portA.direction === 'out' ? bB : bA;
+  const toPort = portA.direction === 'out' ? portB : portA;
+
+  const duplicate = pipes.some(
+    (p) =>
+      p.fromBuildingId === fromB.id &&
+      p.fromPortId === fromPort.id &&
+      p.toBuildingId === toB.id &&
+      p.toPortId === toPort.id
+  );
+  if (duplicate) return null;
+
+  const fluid = resolveConnectionFluid(fromB, fromPort, toB, toPort);
+  if (!fluid) return null;
+
+  return {
+    compatible: true,
+    fluid,
+    fromBuildingId: fromB.id,
+    fromPortId: fromPort.id,
+    toBuildingId: toB.id,
+    toPortId: toPort.id,
+  };
+}
+
+/**
+ * Returns a map of `${buildingId}:${portId}` -> FluidType for every port
+ * on the map that can validly connect with the selected origin port.
+ */
+export function getCompatibleTargets(
+  buildings: BuildingInstance[],
+  pipes: PipeEdge[],
+  originBuildingId: string,
+  originPortId: string
+): Map<string, FluidType> {
+  const result = new Map<string, FluidType>();
+  for (const b of buildings) {
+    if (b.id === originBuildingId) continue;
+    const entry = BUILDING_CATALOG[b.kind];
+    for (const port of entry.ports) {
+      const check = checkPortCompatibility(
+        buildings,
+        pipes,
+        originBuildingId,
+        originPortId,
+        b.id,
+        port.id
+      );
+      if (check?.compatible && check.fluid) {
+        result.set(`${b.id}:${port.id}`, check.fluid);
+      }
+    }
+  }
+  return result;
+}
+
+/** Computes world port exit positions for an unplaced build ghost preview */
+export function getPreviewPortPositions(
+  kind: BuildingInstance['kind'],
+  gx: number,
+  gz: number,
+  rotation: 0 | 1 | 2 | 3
+): Array<{
+  port: PortDef;
+  worldExitX: number;
+  worldExitZ: number;
+  side: 'N' | 'E' | 'S' | 'W';
+}> {
+  const entry = BUILDING_CATALOG[kind];
+  return entry.ports.map((port) => {
+    const local = rotateLocalCell(
+      port.localOffset.x,
+      port.localOffset.z,
+      entry.size.w,
+      entry.size.d,
+      rotation
+    );
+    const side = rotateSide(port.side, rotation);
+    const delta = sideDelta(side);
+    const wx = gridToWorldX(gx + local.x);
+    const wz = gridToWorldZ(gz + local.z);
+    return {
+      port,
+      worldExitX: wx + delta.dx * (CELL_SIZE * 0.58),
+      worldExitZ: wz + delta.dz * (CELL_SIZE * 0.58),
+      side,
+    };
+  });
 }
 
 interface AStarNode {

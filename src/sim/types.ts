@@ -45,6 +45,8 @@ export interface BuildingCatalogEntry {
   category: 'extraction' | 'logistics' | 'refining';
   nameZh: string;
   nameEn: string;
+  shortNameZh: string;
+  shortNameEn: string;
   subtitle: string;
   descriptionZh: string;
   descriptionEn: string;

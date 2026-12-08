@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, ArrowUpCircle, Crosshair, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowUpCircle, Cable, Crosshair, Trash2, X } from 'lucide-react';
 import { t } from '../i18n/strings';
 import { BUILDING_CATALOG, CELL_SIZE, FLUID_META } from '../sim/catalog';
 import { FluidType } from '../sim/types';
@@ -14,6 +14,7 @@ export const InspectorPanel: React.FC = () => {
 
   const selectBuilding = useGameStore((s) => s.selectBuilding);
   const focusCameraOn = useGameStore((s) => s.focusCameraOn);
+  const startPipeFromPort = useGameStore((s) => s.startPipeFromPort);
   const tryUpgradeSelected = useGameStore((s) => s.tryUpgradeSelected);
   const tryDemolishBuilding = useGameStore((s) => s.tryDemolishBuilding);
 
@@ -80,6 +81,52 @@ export const InspectorPanel: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Interactive Pipeline Ports with One-Click Smart Pipe Launch */}
+      {entry.ports.length > 0 && (
+        <div>
+          <div className="metric-label" style={{ marginBottom: 6 }}>
+            {t(locale, 'portsTitle')}
+          </div>
+          <div className="port-list">
+            {entry.ports.map((port) => {
+              const connectedCount = sim.pipes.filter(
+                (p) =>
+                  (p.fromBuildingId === building.id && p.fromPortId === port.id) ||
+                  (p.toBuildingId === building.id && p.toPortId === port.id)
+              ).length;
+              const fluidKey = port.produces ?? building.assignedFluid ?? port.accepts[0];
+              const meta = FLUID_META[fluidKey];
+
+              return (
+                <div key={port.id} className="port-row">
+                  <div className="port-row-info">
+                    <span className={`port-dir-pill ${port.direction}`}>
+                      {port.direction === 'out' ? 'OUT' : 'IN'}
+                    </span>
+                    <span className="fluid-dot-inline" style={{ background: meta.color }} />
+                    <span className="port-row-label">
+                      {locale === 'zh' ? port.labelZh : port.labelEn}
+                    </span>
+                    {connectedCount > 0 && (
+                      <span className="port-linked-badge num-mono">
+                        {connectedCount} {t(locale, 'portConnected')}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    className="port-connect-btn"
+                    onClick={() => startPipeFromPort(building.id, port.id, port.direction)}
+                  >
+                    <Cable size={11} />
+                    <span>{t(locale, 'portConnectBtn')}</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {bufferEntries.length > 0 && (
         <div>

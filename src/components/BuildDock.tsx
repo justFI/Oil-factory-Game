@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Anchor,
   Cable,
@@ -16,22 +16,25 @@ import {
   Zap,
 } from 'lucide-react';
 import { t } from '../i18n/strings';
-import { BUILDABLE_KINDS, BUILDING_CATALOG } from '../sim/catalog';
+import { BUILDABLE_KINDS, BUILDING_CATALOG, FLUID_META } from '../sim/catalog';
+import { getCompatibleTargets } from '../sim/pipeRouter';
 import { BuildingKind } from '../sim/types';
 import { useGameStore } from '../store/useGameStore';
 
+type DockCategory = 'all' | 'extraction' | 'refining' | 'logistics';
+
 const ICONS: Record<BuildingKind, React.ReactNode> = {
-  pumpjack: <Hammer size={16} />,
-  fracking_rig: <Waves size={16} />,
-  offshore_rig: <Anchor size={16} />,
-  storage_tank: <Cylinder size={16} />,
-  booster_pump: <Gauge size={16} />,
-  distillation_tower: <Factory size={16} />,
-  cat_cracker: <Zap size={16} />,
-  desulfurizer: <Waves size={16} />,
-  flare_stack: <Flame size={16} />,
-  loading_bay: <Truck size={16} />,
-  gas_station: <Truck size={16} />,
+  pumpjack: <Hammer size={15} />,
+  fracking_rig: <Waves size={15} />,
+  offshore_rig: <Anchor size={15} />,
+  storage_tank: <Cylinder size={15} />,
+  booster_pump: <Gauge size={15} />,
+  distillation_tower: <Factory size={15} />,
+  cat_cracker: <Zap size={15} />,
+  desulfurizer: <Waves size={15} />,
+  flare_stack: <Flame size={15} />,
+  loading_bay: <Truck size={15} />,
+  gas_station: <Truck size={15} />,
 };
 
 export const BuildDock: React.FC = () => {
@@ -42,106 +45,236 @@ export const BuildDock: React.FC = () => {
   const buildRotation = useGameStore((s) => s.buildRotation);
   const pendingPipeOrigin = useGameStore((s) => s.pendingPipeOrigin);
   const toastMessage = useGameStore((s) => s.toastMessage);
+  const structureVersion = useGameStore((s) => s.structureVersion);
 
   const setTool = useGameStore((s) => s.setTool);
   const rotateBuild = useGameStore((s) => s.rotateBuild);
 
-  const pipeHint =
-    activeTool === 'pipe'
-      ? pendingPipeOrigin
-        ? t(locale, 'pipePickTarget')
-        : t(locale, 'pipePickSource')
-      : null;
+  const [category, setCategory] = useState<DockCategory>('all');
+  const [hoveredKind, setHoveredKind] = useState<BuildingKind | null>(null);
+
+  // Compute live compatible target info when a pipe origin is selected
+  const pipeOriginStatus = useMemo(() => {
+    if (activeTool !== 'pipe' || !pendingPipeOrigin) return null;
+    const originB = sim.buildings.find((b) => b.id === pendingPipeOrigin.buildingId);
+    if (!originB) return null;
+    const entry = BUILDING_CATALOG[originB.kind];
+    const port = entry.ports.find((p) => p.id === pendingPipeOrigin.portId);
+    if (!port) return null;
+
+    const targets = getCompatibleTargets(
+      sim.buildings,
+      sim.pipes,
+      pendingPipeOrigin.buildingId,
+      pendingPipeOrigin.portId
+    );
+    const fluidKey = port.produces ?? originB.assignedFluid ?? port.accepts[0];
+    const meta = FLUID_META[fluidKey];
+    return {
+      count: targets.size,
+      portLabel: locale === 'zh' ? port.labelZh : port.labelEn,
+      buildingName: locale === 'zh' ? entry.shortNameZh : entry.shortNameEn,
+      fluidColor: meta.color,
+      fluidName: locale === 'zh' ? meta.nameZh : meta.nameEn,
+    };
+  }, [activeTool, pendingPipeOrigin, sim.buildings, sim.pipes, locale, structureVersion]);
+
+  const filteredKinds = useMemo(() => {
+    if (category === 'all') return BUILDABLE_KINDS;
+    return BUILDABLE_KINDS.filter((k) => BUILDING_CATALOG[k].category === category);
+  }, [category]);
+
+  const hoveredEntry = hoveredKind ? BUILDING_CATALOG[hoveredKind] : null;
+
+  // Contextual helper banner above the dock
+  let statusBanner: React.ReactNode = null;
+  if (activeTool === 'pipe') {
+    if (pipeOriginStatus) {
+      statusBanner = (
+        <div className={`toast-pill ${pipeOriginStatus.count > 0 ? 'pipe-active' : 'warn'}`}>
+          <span
+            className="fluid-dot-inline"
+            style={{ background: pipeOriginStatus.fluidColor }}
+          />
+          <span>
+            <strong>
+              {pipeOriginStatus.buildingName} · {pipeOriginStatus.portLabel}
+            </strong>
+            {' — '}
+            {pipeOriginStatus.count > 0
+              ? `${pipeOriginStatus.count} ${t(locale, 'pipeCompatibleCount')}`
+              : t(locale, 'pipeNoTargets')}
+          </span>
+        </div>
+      );
+    } else {
+      statusBanner = (
+        <div className="toast-pill pipe-idle">
+          <Cable size={14} />
+          <span>{t(locale, 'pipePickSource')}</span>
+        </div>
+      );
+    }
+  } else if (toastMessage) {
+    statusBanner = (
+      <div className={`toast-pill ${toastMessage.isError ? 'error' : ''}`}>
+        <span>
+          {t(locale, toastMessage.key)}
+          {toastMessage.suffix ?? ''}
+        </span>
+      </div>
+    );
+  } else if (activeTool === 'build') {
+    statusBanner = (
+      <div className="toast-pill subtle">
+        <span>{t(locale, 'buildHint')}</span>
+      </div>
+    );
+  } else if (activeTool === 'survey') {
+    statusBanner = (
+      <div className="toast-pill subtle">
+        <span>{t(locale, 'surveyHint')}</span>
+      </div>
+    );
+  } else if (activeTool === 'demolish') {
+    statusBanner = (
+      <div className="toast-pill subtle">
+        <span>{t(locale, 'demolishHint')}</span>
+      </div>
+    );
+  }
 
   return (
     <div className="bottom-wrap">
-      {(toastMessage || pipeHint) && (
-        <div className={`toast-pill ${toastMessage?.isError ? 'error' : ''}`}>
-          <span>
-            {pipeHint ??
-              `${t(locale, toastMessage!.key)}${toastMessage?.suffix ?? ''}`}
-          </span>
+      {/* Hover Rich Info Popover (gives full name + description while keeping dock compact!) */}
+      {hoveredEntry && (
+        <div className="dock-hover-card">
+          <div className="dock-hover-head">
+            <strong>{locale === 'zh' ? hoveredEntry.nameZh : hoveredEntry.nameEn}</strong>
+            <span className="dock-hover-meta num-mono">
+              {hoveredEntry.size.w}×{hoveredEntry.size.d} · ${hoveredEntry.cost.toLocaleString()}
+            </span>
+          </div>
+          <div className="dock-hover-desc">
+            {locale === 'zh' ? hoveredEntry.descriptionZh : hoveredEntry.descriptionEn}
+          </div>
         </div>
       )}
 
-      <div className="hud-card build-dock hud-interactive">
-        {/* Core Tools */}
-        <button
-          className={`dock-item ${activeTool === 'select' ? 'selected' : ''}`}
-          onClick={() => setTool('select')}
-          id="tool-select"
-        >
-          <MousePointer size={16} />
-          <span className="dock-name">{t(locale, 'toolSelect')}</span>
-          <span className="dock-cost">Esc</span>
-        </button>
+      {!hoveredEntry && statusBanner}
 
-        <button
-          className={`dock-item ${activeTool === 'survey' ? 'selected' : ''}`}
-          onClick={() => setTool('survey')}
-          id="tool-survey"
-        >
-          <Radar size={16} />
-          <span className="dock-name">{t(locale, 'toolSurvey')}</span>
-          <span className="dock-cost">S</span>
-        </button>
-
-        <button
-          className={`dock-item ${activeTool === 'pipe' ? 'selected' : ''}`}
-          onClick={() => setTool('pipe')}
-          id="tool-pipe"
-        >
-          <Cable size={16} />
-          <span className="dock-name">{t(locale, 'toolPipe')}</span>
-          <span className="dock-cost">P</span>
-        </button>
-
-        <button
-          className={`dock-item ${activeTool === 'demolish' ? 'selected' : ''}`}
-          onClick={() => setTool('demolish')}
-          id="tool-demolish"
-        >
-          <Trash2 size={16} />
-          <span className="dock-name">{t(locale, 'toolDemolish')}</span>
-          <span className="dock-cost">X</span>
-        </button>
-
-        {activeTool === 'build' && (
-          <button className="dock-item" onClick={rotateBuild} title={t(locale, 'rotateHint')}>
-            <RotateCw size={16} />
-            <span className="dock-name">{t(locale, 'rotateHint')}</span>
-            <span className="dock-cost">{buildRotation * 90}°</span>
-          </button>
-        )}
-
-        <div className="dock-divider" />
-
-        {/* Buildable Facilities */}
-        {BUILDABLE_KINDS.map((kind) => {
-          const entry = BUILDING_CATALOG[kind];
-          const locked = sim.mode === 'career' && entry.unlockStage > sim.stageUnlockedMax;
-          const isSelected = activeTool === 'build' && buildKind === kind;
-          return (
+      <div className="dock-shell hud-interactive">
+        {/* Compact Category Filter Pill Strip */}
+        <div className="dock-cat-bar">
+          {(
+            [
+              ['all', 'catAll'],
+              ['extraction', 'catExtraction'],
+              ['refining', 'catRefining'],
+              ['logistics', 'catLogistics'],
+            ] as Array<[DockCategory, string]>
+          ).map(([cat, key]) => (
             <button
-              key={kind}
-              id={`build-${kind}`}
-              className={`dock-item ${isSelected ? 'selected' : ''}`}
-              disabled={locked}
-              title={`${locale === 'zh' ? entry.nameZh : entry.nameEn} — ${
-                locale === 'zh' ? entry.descriptionZh : entry.descriptionEn
-              }`}
-              onClick={() => setTool('build', kind)}
+              key={cat}
+              className={`dock-cat-btn ${category === cat ? 'active' : ''}`}
+              onClick={() => setCategory(cat)}
             >
-              {ICONS[kind]}
-              <span className="dock-name">
-                {locale === 'zh' ? entry.nameZh.split('（')[0] : entry.nameEn}
-              </span>
-              <span className="dock-cost">
-                {locked ? `S${entry.unlockStage}` : `$${entry.cost.toLocaleString()}`}
-              </span>
+              {t(locale, key)}
             </button>
-          );
-        })}
+          ))}
+        </div>
+
+        <div className="hud-card build-dock">
+          {/* Core Tools (Compact with Corner Hotkey Chips) */}
+          <button
+            className={`dock-item tool ${activeTool === 'select' ? 'selected' : ''}`}
+            onClick={() => setTool('select')}
+            id="tool-select"
+            title={`${t(locale, 'toolSelect')} (Esc)`}
+          >
+            <span className="dock-key">Esc</span>
+            <MousePointer size={15} />
+            <span className="dock-name">{t(locale, 'toolSelect')}</span>
+            <span className="dock-cost">—</span>
+          </button>
+
+          <button
+            className={`dock-item tool ${activeTool === 'survey' ? 'selected' : ''}`}
+            onClick={() => setTool('survey')}
+            id="tool-survey"
+            title={`${t(locale, 'toolSurvey')} ($450, S)`}
+          >
+            <span className="dock-key">S</span>
+            <Radar size={15} />
+            <span className="dock-name">{t(locale, 'toolSurvey')}</span>
+            <span className="dock-cost">$450</span>
+          </button>
+
+          <button
+            className={`dock-item tool pipe-tool ${activeTool === 'pipe' ? 'selected' : ''}`}
+            onClick={() => setTool('pipe')}
+            id="tool-pipe"
+            title={`${t(locale, 'toolPipe')} (P)`}
+          >
+            <span className="dock-key">P</span>
+            <Cable size={15} />
+            <span className="dock-name">{t(locale, 'toolPipe')}</span>
+            <span className="dock-cost">A*</span>
+          </button>
+
+          <button
+            className={`dock-item tool ${activeTool === 'demolish' ? 'selected' : ''}`}
+            onClick={() => setTool('demolish')}
+            id="tool-demolish"
+            title={`${t(locale, 'toolDemolish')} (X)`}
+          >
+            <span className="dock-key">X</span>
+            <Trash2 size={15} />
+            <span className="dock-name">{t(locale, 'toolDemolish')}</span>
+            <span className="dock-cost">80%</span>
+          </button>
+
+          {activeTool === 'build' && (
+            <button
+              className="dock-item tool rotate-tool"
+              onClick={rotateBuild}
+              title={`${t(locale, 'rotateHint')} (R)`}
+            >
+              <span className="dock-key">R</span>
+              <RotateCw size={15} />
+              <span className="dock-name">{t(locale, 'rotateHint')}</span>
+              <span className="dock-cost">{buildRotation * 90}°</span>
+            </button>
+          )}
+
+          <div className="dock-divider" />
+
+          {/* Compact Buildable Facilities */}
+          {filteredKinds.map((kind) => {
+            const entry = BUILDING_CATALOG[kind];
+            const locked = sim.mode === 'career' && entry.unlockStage > sim.stageUnlockedMax;
+            const isSelected = activeTool === 'build' && buildKind === kind;
+            return (
+              <button
+                key={kind}
+                id={`build-${kind}`}
+                className={`dock-item ${isSelected ? 'selected' : ''}`}
+                disabled={locked}
+                onMouseEnter={() => setHoveredKind(kind)}
+                onMouseLeave={() => setHoveredKind((cur) => (cur === kind ? null : cur))}
+                onClick={() => setTool('build', kind)}
+              >
+                {ICONS[kind]}
+                <span className="dock-name">
+                  {locale === 'zh' ? entry.shortNameZh : entry.shortNameEn}
+                </span>
+                <span className="dock-cost">
+                  {locked ? `S${entry.unlockStage}` : `$${entry.cost.toLocaleString()}`}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
     </div>
   );

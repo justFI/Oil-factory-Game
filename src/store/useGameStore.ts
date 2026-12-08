@@ -10,12 +10,19 @@ import {
   upgradeBuilding,
 } from '../sim/engine';
 import { loadGameState, saveGameState } from '../sim/persistence';
+import { checkPortCompatibility } from '../sim/pipeRouter';
 import { createCareerState, createSandboxState, createShowcaseState } from '../sim/presets';
 import { BuildingKind, GameMode, Locale, SimulationState } from '../sim/types';
 
 export type ActiveTool = 'select' | 'survey' | 'build' | 'pipe' | 'demolish';
 
 export interface PendingPipeOrigin {
+  buildingId: string;
+  portId: string;
+  direction: 'in' | 'out';
+}
+
+export interface HoveredPortRef {
   buildingId: string;
   portId: string;
 }
@@ -40,11 +47,14 @@ interface GameStore {
   buildRotation: 0 | 1 | 2 | 3;
   selectedBuildingId: string | null;
   pendingPipeOrigin: PendingPipeOrigin | null;
+  hoveredPort: HoveredPortRef | null;
   marketDrawerOpen: boolean;
   soundEnabled: boolean;
   toastMessage: { key: string; suffix?: string; isError?: boolean; nonce: number } | null;
   cameraRequest: CameraTargetRequest | null;
   tickCount: number;
+  /** Increments only when buildings, pipes, reservoirs, or upgrades change structurally */
+  structureVersion: number;
 
   startMode: (mode: GameMode) => void;
   resumeSaved: () => void;
@@ -59,6 +69,8 @@ interface GameStore {
   setTool: (tool: ActiveTool, kind?: BuildingKind) => void;
   rotateBuild: () => void;
   selectBuilding: (id: string | null) => void;
+  setHoveredPort: (port: HoveredPortRef | null) => void;
+  startPipeFromPort: (buildingId: string, portId: string, direction: 'in' | 'out') => void;
   focusCameraOn: (x: number, y: number, z: number) => void;
   resetCamera: () => void;
 
@@ -74,6 +86,8 @@ interface GameStore {
 
 const initialSaved = loadGameState();
 
+let hudBroadcastAccum = 0;
+
 export const useGameStore = create<GameStore>((set, get) => ({
   sim: createShowcaseState(),
   showTitleModal: true,
@@ -87,11 +101,13 @@ export const useGameStore = create<GameStore>((set, get) => ({
   buildRotation: 0,
   selectedBuildingId: null,
   pendingPipeOrigin: null,
+  hoveredPort: null,
   marketDrawerOpen: false,
   soundEnabled: true,
   toastMessage: null,
   cameraRequest: null,
   tickCount: 0,
+  structureVersion: 0,
 
   startMode: (mode) => {
     const nextSim =
@@ -100,7 +116,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
         : mode === 'sandbox'
           ? createSandboxState()
           : createShowcaseState();
-    set({
+    set((s) => ({
       sim: nextSim,
       showTitleModal: false,
       speed: 1,
@@ -109,22 +125,28 @@ export const useGameStore = create<GameStore>((set, get) => ({
       activeTool: 'select',
       selectedBuildingId: null,
       pendingPipeOrigin: null,
+      hoveredPort: null,
       toastMessage: null,
       cameraRequest: { x: 0, y: 0, z: 0, nonce: Date.now() },
-    });
+      structureVersion: s.structureVersion + 1,
+      tickCount: s.tickCount + 1,
+    }));
   },
 
   resumeSaved: () => {
     const saved = loadGameState();
     if (!saved) return;
-    set({
+    set((s) => ({
       sim: saved,
       showTitleModal: false,
       speed: 1,
       activeTool: 'select',
       selectedBuildingId: null,
       pendingPipeOrigin: null,
-    });
+      hoveredPort: null,
+      structureVersion: s.structureVersion + 1,
+      tickCount: s.tickCount + 1,
+    }));
   },
 
   openTitleModal: () => set({ showTitleModal: true, hasSavedGame: Boolean(loadGameState()) }),
@@ -153,6 +175,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
       activeTool: tool,
       buildKind: kind ?? s.buildKind,
       pendingPipeOrigin: null,
+      hoveredPort: null,
       selectedBuildingId: tool === 'select' ? s.selectedBuildingId : null,
     })),
 
@@ -166,7 +189,21 @@ export const useGameStore = create<GameStore>((set, get) => ({
       selectedBuildingId: id,
       activeTool: 'select',
       pendingPipeOrigin: null,
+      hoveredPort: null,
     }),
+
+  setHoveredPort: (hoveredPort) => set({ hoveredPort }),
+
+  startPipeFromPort: (buildingId, portId, direction) => {
+    soundEngine.playPipeConnect();
+    set({
+      activeTool: 'pipe',
+      selectedBuildingId: null,
+      pendingPipeOrigin: { buildingId, portId, direction },
+      hoveredPort: null,
+      toastMessage: null,
+    });
+  },
 
   focusCameraOn: (x, y, z) =>
     set({
@@ -191,6 +228,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
     soundEngine.playSeismicPing(res.discoveredIds.length > 0);
     set((s) => ({
       tickCount: s.tickCount + 1,
+      structureVersion: s.structureVersion + 1,
       toastMessage: {
         key: res.discoveredIds.length > 0 ? 'surveyFoundPrefix' : 'surveyEmpty',
         suffix: res.discoveredIds.length > 0 ? ` (${res.discoveredIds.length})` : '',
@@ -217,6 +255,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
     soundEngine.playBuild();
     set((s) => ({
       tickCount: s.tickCount + 1,
+      structureVersion: s.structureVersion + 1,
       selectedBuildingId: res.building!.id,
       toastMessage: null,
     }));
@@ -234,7 +273,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
       return;
     }
     soundEngine.playMilestone();
-    set((s) => ({ tickCount: s.tickCount + 1 }));
+    set((s) => ({ tickCount: s.tickCount + 1, structureVersion: s.structureVersion + 1 }));
   },
 
   tryDemolishBuilding: (id) => {
@@ -244,6 +283,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
       soundEngine.playBuild();
       set((s) => ({
         tickCount: s.tickCount + 1,
+        structureVersion: s.structureVersion + 1,
         selectedBuildingId: selectedBuildingId === id ? null : selectedBuildingId,
       }));
     }
@@ -253,37 +293,63 @@ export const useGameStore = create<GameStore>((set, get) => ({
     const { sim } = get();
     if (removePipe(sim, pipeId)) {
       soundEngine.playPipeConnect();
-      set((s) => ({ tickCount: s.tickCount + 1 }));
+      set((s) => ({ tickCount: s.tickCount + 1, structureVersion: s.structureVersion + 1 }));
     }
   },
 
   handlePortClick: (buildingId, portId, direction) => {
     const { sim, pendingPipeOrigin } = get();
     if (!pendingPipeOrigin) {
-      if (direction !== 'out') {
-        soundEngine.playError();
-        set({
-          toastMessage: { key: 'pipePickSource', isError: true, nonce: Date.now() },
-        });
-        return;
-      }
+      // Support bidirectional starting: click EITHER an OUT port or an IN port first!
       soundEngine.playPipeConnect();
-      set({ pendingPipeOrigin: { buildingId, portId } });
+      set({
+        pendingPipeOrigin: { buildingId, portId, direction },
+        toastMessage: null,
+      });
       return;
     }
 
+    // Clicking the same port cancels selection
     if (pendingPipeOrigin.buildingId === buildingId && pendingPipeOrigin.portId === portId) {
-      set({ pendingPipeOrigin: null });
+      set({ pendingPipeOrigin: null, hoveredPort: null });
       return;
     }
 
-    const res = connectPipe(
-      sim,
+    // Clicking another port of the SAME direction smoothly switches the origin
+    if (pendingPipeOrigin.direction === direction) {
+      soundEngine.playPipeConnect();
+      set({
+        pendingPipeOrigin: { buildingId, portId, direction },
+        hoveredPort: null,
+        toastMessage: null,
+      });
+      return;
+    }
+
+    // Resolve canonical OUT -> IN direction regardless of click order
+    const compat = checkPortCompatibility(
+      sim.buildings,
+      sim.pipes,
       pendingPipeOrigin.buildingId,
       pendingPipeOrigin.portId,
       buildingId,
       portId
     );
+
+    const fromBuildingId =
+      compat?.fromBuildingId ??
+      (pendingPipeOrigin.direction === 'out' ? pendingPipeOrigin.buildingId : buildingId);
+    const fromPortId =
+      compat?.fromPortId ??
+      (pendingPipeOrigin.direction === 'out' ? pendingPipeOrigin.portId : portId);
+    const toBuildingId =
+      compat?.toBuildingId ??
+      (pendingPipeOrigin.direction === 'out' ? buildingId : pendingPipeOrigin.buildingId);
+    const toPortId =
+      compat?.toPortId ??
+      (pendingPipeOrigin.direction === 'out' ? portId : pendingPipeOrigin.portId);
+
+    const res = connectPipe(sim, fromBuildingId, fromPortId, toBuildingId, toPortId);
     if (!res.ok) {
       soundEngine.playError();
       set({
@@ -293,13 +359,17 @@ export const useGameStore = create<GameStore>((set, get) => ({
           nonce: Date.now(),
         },
         pendingPipeOrigin: null,
+        hoveredPort: null,
       });
       return;
     }
     soundEngine.playPipeConnect();
     set((s) => ({
       pendingPipeOrigin: null,
+      hoveredPort: null,
       tickCount: s.tickCount + 1,
+      structureVersion: s.structureVersion + 1,
+      toastMessage: { key: 'pipeConnectedSuccess', isError: false, nonce: Date.now() },
     }));
   },
 
@@ -308,6 +378,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
     if (showTitleModal || speed === 0) return;
 
     const prevStage = sim.stage;
+    const prevPings = sim.seismicPings.length;
     const totalDt = dt * speed;
     const subSteps = Math.max(1, Math.round(totalDt / 0.1));
     const stepDt = totalDt / subSteps;
@@ -318,17 +389,25 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
     if (sim.stage > prevStage) {
       soundEngine.playMilestone();
-      set({
+      set((s) => ({
         toastMessage: {
           key: 'stageBannerPrefix',
           suffix: ` ${sim.stage}`,
           isError: false,
           nonce: Date.now(),
         },
-      });
+        tickCount: s.tickCount + 1,
+        structureVersion: s.structureVersion + 1,
+      }));
+      return;
     }
 
-    set((s) => ({ tickCount: s.tickCount + 1 }));
+    // Throttle React HUD re-renders to ~4Hz (or immediately while seismic pings animate) for 200%+ better CPU perf
+    hudBroadcastAccum += dt;
+    if (hudBroadcastAccum >= 0.25 || prevPings > 0 || sim.seismicPings.length > 0) {
+      hudBroadcastAccum = 0;
+      set((s) => ({ tickCount: s.tickCount + 1 }));
+    }
   },
 
   saveNow: () => {

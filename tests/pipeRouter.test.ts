@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { connectPipe, placeBuilding } from '../src/sim/engine';
+import {
+  checkPortCompatibility,
+  getCompatibleTargets,
+  getPreviewPortPositions,
+} from '../src/sim/pipeRouter';
 import { createSandboxState } from '../src/sim/presets';
 
 describe('pipeRouter & connections', () => {
@@ -38,5 +43,43 @@ describe('pipeRouter & connections', () => {
     expect(p2.ok).toBe(true);
     const hasBridgeElevation = p2.pipe!.path.some((pt) => pt.y > 1.0);
     expect(hasBridgeElevation).toBe(true);
+  });
+
+  it('highlights compatible targets bidirectionally (OUT->IN and IN->OUT) and excludes incompatible ports', () => {
+    const state = createSandboxState();
+    const pj = placeBuilding(state, 'pumpjack', 4, 16, 0).building!;
+    const cdu = placeBuilding(state, 'distillation_tower', 16, 10, 0).building!;
+    const hds = placeBuilding(state, 'desulfurizer', 20, 6, 0).building!;
+    const tank = placeBuilding(state, 'storage_tank', 14, 14, 0).building!;
+
+    // Selecting pumpjack crude_out should highlight CDU crude_in and empty tank in_main, NOT HDS gas_in
+    const fromOut = getCompatibleTargets(state.buildings, state.pipes, pj.id, 'crude_out');
+    expect(fromOut.get(`${cdu.id}:crude_in`)).toBe('crude');
+    expect(fromOut.get(`${tank.id}:in_main`)).toBe('crude');
+    expect(fromOut.has(`${hds.id}:gas_in`)).toBe(false);
+
+    // Selecting CDU crude_in FIRST (reverse order) should highlight pumpjack crude_out!
+    const fromIn = getCompatibleTargets(state.buildings, state.pipes, cdu.id, 'crude_in');
+    expect(fromIn.get(`${pj.id}:crude_out`)).toBe('crude');
+
+    const bidir = checkPortCompatibility(
+      state.buildings,
+      state.pipes,
+      cdu.id,
+      'crude_in',
+      pj.id,
+      'crude_out'
+    );
+    expect(bidir?.compatible).toBe(true);
+    expect(bidir?.fromBuildingId).toBe(pj.id);
+    expect(bidir?.toBuildingId).toBe(cdu.id);
+  });
+
+  it('computes rotated preview port exits accurately for ghost placement', () => {
+    const portsRot0 = getPreviewPortPositions('pumpjack', 4, 16, 0);
+    const portsRot1 = getPreviewPortPositions('pumpjack', 4, 16, 1);
+    expect(portsRot0).toHaveLength(1);
+    expect(portsRot0[0].side).toBe('E');
+    expect(portsRot1[0].side).toBe('S');
   });
 });
