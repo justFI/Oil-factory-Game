@@ -243,17 +243,52 @@ export function getPreviewPortPositions(
   });
 }
 
-interface AStarNode {
-  gx: number;
-  gz: number;
-  dir: number; // -1 start, 0..3
-  g: number;
-  f: number;
-  parent: AStarNode | null;
-}
-
 const PIPE_BASE_Y = 0.85;
 const PIPE_BRIDGE_Y = 1.6;
+const GRID_CELLS = GRID_WIDTH * GRID_DEPTH;
+const TOTAL_STATES = GRID_CELLS * 4;
+const INF_COST = 1e9;
+
+const DIR_DX = [1, -1, 0, 0];
+const DIR_DZ = [0, 0, 1, -1];
+
+// Reusable module-level buffers to avoid per-call heap allocations in routePipePath
+const _blocked = new Uint8Array(GRID_CELLS);
+const _occupied = new Uint8Array(GRID_CELLS);
+const _bestG = new Float32Array(TOTAL_STATES);
+const _parentState = new Int32Array(TOTAL_STATES);
+
+/** Simplifies collinear interior points while preserving port stubs and bridge transitions */
+function simplifyCollinearPoints(pts: PipePoint[]): PipePoint[] {
+  if (pts.length <= 4) return pts;
+  const out: PipePoint[] = [pts[0], pts[1]];
+  const endStubIdx = pts.length - 2;
+
+  for (let i = 2; i < endStubIdx; i++) {
+    const prev = out[out.length - 1];
+    const curr = pts[i];
+    const next = pts[i + 1];
+
+    const ax = curr.x - prev.x;
+    const ay = curr.y - prev.y;
+    const az = curr.z - prev.z;
+    const bx = next.x - curr.x;
+    const by = next.y - curr.y;
+    const bz = next.z - curr.z;
+
+    const lenA = Math.hypot(ax, ay, az);
+    const lenB = Math.hypot(bx, by, bz);
+    if (lenA < 1e-4 || lenB < 1e-4) continue;
+
+    const dot = (ax * bx + ay * by + az * bz) / (lenA * lenB);
+    if (dot < 0.9995) {
+      out.push(curr);
+    }
+  }
+
+  out.push(pts[endStubIdx], pts[pts.length - 1]);
+  return out;
+}
 
 export function routePipePath(
   fromBuilding: BuildingInstance,
@@ -267,24 +302,46 @@ export function routePipePath(
   const toInfo = getBuildingPortInfo(toBuilding, toPortId);
   if (!fromInfo || !toInfo) return null;
 
-  // Build blocked grid set from all buildings
-  const blocked = new Set<string>();
-  for (const b of buildings) {
+  _blocked.fill(0);
+  _occupied.fill(0);
+
+  // Build blocked grid mask from all buildings
+  for (let i = 0; i < buildings.length; i++) {
+    const b = buildings[i];
     const size = getRotatedSize(b.kind, b.rotation);
-    for (let x = b.gx; x < b.gx + size.w; x++) {
-      for (let z = b.gz; z < b.gz + size.d; z++) {
-        blocked.add(`${x},${z}`);
+    const xEnd = Math.min(GRID_WIDTH, b.gx + size.w);
+    const zEnd = Math.min(GRID_DEPTH, b.gz + size.d);
+    for (let z = Math.max(0, b.gz); z < zEnd; z++) {
+      const row = z * GRID_WIDTH;
+      for (let x = Math.max(0, b.gx); x < xEnd; x++) {
+        _blocked[row + x] = 1;
       }
     }
   }
 
-  // Record existing pipe cells to encourage bridge elevation on crossings instead of colliding
-  const occupiedPipeCells = new Set<string>();
-  for (const p of existingPipes) {
-    for (const pt of p.path) {
-      const gx = Math.floor(pt.x / CELL_SIZE + GRID_WIDTH / 2);
-      const gz = Math.floor(pt.z / CELL_SIZE + GRID_DEPTH / 2);
-      occupiedPipeCells.add(`${gx},${gz}`);
+  // Rasterize existing pipe segments across grid cells so simplified paths still detect crossings accurately
+  for (let pIdx = 0; pIdx < existingPipes.length; pIdx++) {
+    const path = existingPipes[pIdx].path;
+    for (let i = 0; i < path.length; i++) {
+      const a = path[i];
+      const gx0 = Math.max(0, Math.min(GRID_WIDTH - 1, Math.floor(a.x / CELL_SIZE + GRID_WIDTH / 2)));
+      const gz0 = Math.max(0, Math.min(GRID_DEPTH - 1, Math.floor(a.z / CELL_SIZE + GRID_DEPTH / 2)));
+      _occupied[gz0 * GRID_WIDTH + gx0] = 1;
+
+      if (i + 1 < path.length) {
+        const b = path[i + 1];
+        const gx1 = Math.max(0, Math.min(GRID_WIDTH - 1, Math.floor(b.x / CELL_SIZE + GRID_WIDTH / 2)));
+        const gz1 = Math.max(0, Math.min(GRID_DEPTH - 1, Math.floor(b.z / CELL_SIZE + GRID_DEPTH / 2)));
+        const steps = Math.max(Math.abs(gx1 - gx0), Math.abs(gz1 - gz0));
+        if (steps > 1) {
+          for (let s = 1; s < steps; s++) {
+            const t = s / steps;
+            const gx = Math.round(gx0 + (gx1 - gx0) * t);
+            const gz = Math.round(gz0 + (gz1 - gz0) * t);
+            _occupied[gz * GRID_WIDTH + gx] = 1;
+          }
+        }
+      }
     }
   }
 
@@ -293,80 +350,144 @@ export function routePipePath(
   const goalGx = toInfo.exitGx;
   const goalGz = toInfo.exitGz;
 
-  blocked.delete(`${startGx},${startGz}`);
-  blocked.delete(`${goalGx},${goalGz}`);
+  const startCell = startGz * GRID_WIDTH + startGx;
+  const goalCell = goalGz * GRID_WIDTH + goalGx;
+  _blocked[startCell] = 0;
+  _blocked[goalCell] = 0;
 
-  const open: AStarNode[] = [
-    {
-      gx: startGx,
-      gz: startGz,
-      dir: -1,
-      g: 0,
-      f: Math.abs(goalGx - startGx) + Math.abs(goalGz - startGz),
-      parent: null,
-    },
-  ];
-  const bestCost = new Map<string, number>();
-  bestCost.set(`${startGx},${startGz},-1`, 0);
-
-  const dirs = [
-    { dx: 1, dz: 0 },
-    { dx: -1, dz: 0 },
-    { dx: 0, dz: 1 },
-    { dx: 0, dz: -1 },
-  ];
-
-  let found: AStarNode | null = null;
-  let iterations = 0;
-
-  while (open.length > 0 && iterations < 4000) {
-    iterations++;
-    open.sort((a, b) => a.f - b.f);
-    const curr = open.shift()!;
-
-    if (curr.gx === goalGx && curr.gz === goalGz) {
-      found = curr;
-      break;
-    }
-
-    for (let d = 0; d < 4; d++) {
-      const nx = curr.gx + dirs[d].dx;
-      const nz = curr.gz + dirs[d].dz;
-      if (nx < 0 || nx >= GRID_WIDTH || nz < 0 || nz >= GRID_DEPTH) continue;
-      if (blocked.has(`${nx},${nz}`)) continue;
-
-      const turnPenalty = curr.dir !== -1 && curr.dir !== d ? 0.6 : 0;
-      const crossPenalty = occupiedPipeCells.has(`${nx},${nz}`) ? 0.45 : 0;
-      const ng = curr.g + 1 + turnPenalty + crossPenalty;
-      const key = `${nx},${nz},${d}`;
-      const prevBest = bestCost.get(key);
-      if (prevBest !== undefined && prevBest <= ng) continue;
-
-      bestCost.set(key, ng);
-      const h = Math.abs(goalGx - nx) + Math.abs(goalGz - nz);
-      open.push({ gx: nx, gz: nz, dir: d, g: ng, f: ng + h, parent: curr });
-    }
-  }
-
-  // Fallback L-shape if heavily boxed in
   const gridCells: Array<{ gx: number; gz: number }> = [];
-  if (found) {
-    let cur: AStarNode | null = found;
-    while (cur) {
-      gridCells.unshift({ gx: cur.gx, gz: cur.gz });
-      cur = cur.parent;
-    }
+
+  if (startCell === goalCell) {
+    gridCells.push({ gx: startGx, gz: startGz });
   } else {
-    let cx = startGx;
-    let cz = startGz;
-    gridCells.push({ gx: cx, gz: cz });
-    while (cx !== goalGx) {
-      cx += cx < goalGx ? 1 : -1;
-      gridCells.push({ gx: cx, gz: cz });
+    _bestG.fill(INF_COST);
+    _parentState.fill(-1);
+
+    // Inline binary min-heap keyed by f-score
+    const heapF: number[] = [];
+    const heapS: number[] = [];
+
+    const heapPush = (f: number, state: number) => {
+      let idx = heapF.length;
+      heapF.push(f);
+      heapS.push(state);
+      while (idx > 0) {
+        const parent = (idx - 1) >> 1;
+        if (heapF[parent] <= heapF[idx]) break;
+        const tf = heapF[parent];
+        heapF[parent] = heapF[idx];
+        heapF[idx] = tf;
+        const ts = heapS[parent];
+        heapS[parent] = heapS[idx];
+        heapS[idx] = ts;
+        idx = parent;
+      }
+    };
+
+    const heapPop = (): number => {
+      const top = heapS[0];
+      const lastF = heapF.pop()!;
+      const lastS = heapS.pop()!;
+      const len = heapF.length;
+      if (len > 0) {
+        heapF[0] = lastF;
+        heapS[0] = lastS;
+        let idx = 0;
+        while (true) {
+          const left = (idx << 1) + 1;
+          const right = left + 1;
+          let smallest = idx;
+          if (left < len && heapF[left] < heapF[smallest]) smallest = left;
+          if (right < len && heapF[right] < heapF[smallest]) smallest = right;
+          if (smallest === idx) break;
+          const tf = heapF[smallest];
+          heapF[smallest] = heapF[idx];
+          heapF[idx] = tf;
+          const ts = heapS[smallest];
+          heapS[smallest] = heapS[idx];
+          heapS[idx] = ts;
+          idx = smallest;
+        }
+      }
+      return top;
+    };
+
+    // Seed neighbors from start cell (parent = -2 marks start sentinel)
+    for (let d = 0; d < 4; d++) {
+      const nx = startGx + DIR_DX[d];
+      const nz = startGz + DIR_DZ[d];
+      if (nx < 0 || nx >= GRID_WIDTH || nz < 0 || nz >= GRID_DEPTH) continue;
+      const nc = nz * GRID_WIDTH + nx;
+      if (_blocked[nc]) continue;
+      const ng = 1 + (_occupied[nc] ? 0.45 : 0);
+      const ns = (nc << 2) | d;
+      _bestG[ns] = ng;
+      _parentState[ns] = -2;
+      heapPush(ng + Math.abs(goalGx - nx) + Math.abs(goalGz - nz), ns);
     }
-    while (cz !== goalGz) {
-      cz += cz < goalGz ? 1 : -1;
+
+    let foundState = -1;
+    let iterations = 0;
+
+    while (heapF.length > 0 && iterations < 4000) {
+      const poppedF = heapF[0];
+      const currState = heapPop();
+      const currCell = currState >> 2;
+      const currDir = currState & 3;
+      const currG = _bestG[currState];
+      const gx = currCell % GRID_WIDTH;
+      const gz = (currCell / GRID_WIDTH) | 0;
+
+      // Skip stale heap entries superseded by a cheaper route to the same (cell, dir)
+      if (poppedF > currG + Math.abs(goalGx - gx) + Math.abs(goalGz - gz) + 1e-4) {
+        continue;
+      }
+
+      iterations++;
+      if (currCell === goalCell) {
+        foundState = currState;
+        break;
+      }
+
+      for (let d = 0; d < 4; d++) {
+        const nx = gx + DIR_DX[d];
+        const nz = gz + DIR_DZ[d];
+        if (nx < 0 || nx >= GRID_WIDTH || nz < 0 || nz >= GRID_DEPTH) continue;
+        const nc = nz * GRID_WIDTH + nx;
+        if (_blocked[nc]) continue;
+
+        const ng = currG + 1 + (currDir !== d ? 0.6 : 0) + (_occupied[nc] ? 0.45 : 0);
+        const ns = (nc << 2) | d;
+        if (_bestG[ns] <= ng) continue;
+
+        _bestG[ns] = ng;
+        _parentState[ns] = currState;
+        heapPush(ng + Math.abs(goalGx - nx) + Math.abs(goalGz - nz), ns);
+      }
+    }
+
+    if (foundState !== -1) {
+      let s = foundState;
+      while (s >= 0) {
+        const cell = s >> 2;
+        gridCells.push({ gx: cell % GRID_WIDTH, gz: (cell / GRID_WIDTH) | 0 });
+        s = _parentState[s];
+      }
+      gridCells.push({ gx: startGx, gz: startGz });
+      gridCells.reverse();
+    } else {
+      // Fallback L-shape if heavily boxed in
+      let cx = startGx;
+      let cz = startGz;
       gridCells.push({ gx: cx, gz: cz });
+      while (cx !== goalGx) {
+        cx += cx < goalGx ? 1 : -1;
+        gridCells.push({ gx: cx, gz: cz });
+      }
+      while (cz !== goalGz) {
+        cz += cz < goalGz ? 1 : -1;
+        gridCells.push({ gx: cx, gz: cz });
+      }
     }
   }
 
@@ -380,18 +501,19 @@ export function routePipePath(
     const cell = gridCells[i];
     const wx = gridToWorldX(cell.gx);
     const wz = gridToWorldZ(cell.gz);
-    const isCrossing = occupiedPipeCells.has(`${cell.gx},${cell.gz}`) && i > 0 && i < gridCells.length - 1;
+    const isCrossing =
+      _occupied[cell.gz * GRID_WIDTH + cell.gx] === 1 && i > 0 && i < gridCells.length - 1;
     const prevWasCrossing =
-      i > 1 && occupiedPipeCells.has(`${gridCells[i - 1].gx},${gridCells[i - 1].gz}`);
+      i > 1 && _occupied[gridCells[i - 1].gz * GRID_WIDTH + gridCells[i - 1].gx] === 1;
     const y = isCrossing ? PIPE_BRIDGE_Y : PIPE_BASE_Y;
 
     if (isCrossing && !prevWasCrossing) {
       points.push({ x: wx, y: PIPE_BASE_Y, z: wz });
     }
-    points.push({ x: wx, y, z: wz });
     if (!isCrossing && prevWasCrossing) {
-      points.push({ x: wx, y: PIPE_BASE_Y, z: wz });
+      points.push({ x: wx, y: PIPE_BRIDGE_Y, z: wz });
     }
+    points.push({ x: wx, y, z: wz });
   }
 
   points.push({ x: toInfo.worldExitX, y: PIPE_BASE_Y, z: toInfo.worldExitZ });
@@ -406,5 +528,6 @@ export function routePipePath(
     }
   }
 
-  return deduped;
+  return simplifyCollinearPoints(deduped);
 }
+

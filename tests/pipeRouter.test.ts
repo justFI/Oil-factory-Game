@@ -82,4 +82,29 @@ describe('pipeRouter & connections', () => {
     expect(portsRot0[0].side).toBe('E');
     expect(portsRot1[0].side).toBe('S');
   });
+
+  it('simplifies collinear points on long runs and reuses precomputed paths in connectPipe', () => {
+    const state = createSandboxState();
+    const pj = placeBuilding(state, 'pumpjack', 2, 16, 0).building!;
+    const cdu = placeBuilding(state, 'distillation_tower', 20, 10, 0).building!;
+
+    const res1 = connectPipe(state, pj.id, 'crude_out', cdu.id, 'crude_in');
+    expect(res1.ok).toBe(true);
+    // Long 20+ cell Manhattan run should simplify down to port stubs + turns (far fewer than 20 points)
+    expect(res1.pipe!.path.length).toBeGreaterThanOrEqual(4);
+    expect(res1.pipe!.path.length).toBeLessThanOrEqual(10);
+
+    // Precomputed path reuse
+    const tank = placeBuilding(state, 'storage_tank', 14, 14, 0).building!;
+    const customPath = [
+      { x: -10, y: 0.85, z: 4 },
+      { x: -8, y: 0.85, z: 4 },
+      { x: -6, y: 0.85, z: 4 },
+      { x: -4, y: 0.85, z: 4 },
+    ];
+    const res2 = connectPipe(state, pj.id, 'crude_out', tank.id, 'in_main', customPath);
+    expect(res2.ok).toBe(true);
+    expect(res2.pipe!.path).toBe(customPath);
+  });
 });
+

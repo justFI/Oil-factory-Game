@@ -235,6 +235,158 @@ export const MAT_PIPE_STALLED = new THREE.MeshStandardMaterial({
   roughness: 0.35,
 });
 
+export const MAT_PORT_IDLE_IN = new THREE.MeshStandardMaterial({
+  color: '#38bdf8',
+  emissive: '#0ea5e9',
+  emissiveIntensity: 1.05,
+});
+
+export const MAT_PORT_IDLE_IN_SUBTLE = new THREE.MeshStandardMaterial({
+  color: '#38bdf8',
+  emissive: '#0ea5e9',
+  emissiveIntensity: 0.45,
+});
+
+export const MAT_PORT_COLLAR_OUT = new THREE.MeshBasicMaterial({
+  color: '#22c55e',
+  side: THREE.DoubleSide,
+  transparent: true,
+  opacity: 0.72,
+});
+
+export const MAT_PORT_COLLAR_OUT_HOVER = new THREE.MeshBasicMaterial({
+  color: '#22c55e',
+  side: THREE.DoubleSide,
+  transparent: true,
+  opacity: 0.95,
+});
+
+export const MAT_PORT_COLLAR_IN = new THREE.MeshBasicMaterial({
+  color: '#38bdf8',
+  side: THREE.DoubleSide,
+  transparent: true,
+  opacity: 0.72,
+});
+
+export const MAT_PORT_COLLAR_IN_HOVER = new THREE.MeshBasicMaterial({
+  color: '#38bdf8',
+  side: THREE.DoubleSide,
+  transparent: true,
+  opacity: 0.95,
+});
+
+export const MAT_PORT_RING_COMPAT = new THREE.MeshBasicMaterial({
+  color: '#00f59b',
+  side: THREE.DoubleSide,
+  transparent: true,
+  opacity: 0.9,
+});
+
+export const MAT_PORT_RING_ORIGIN = new THREE.MeshBasicMaterial({
+  color: '#ffae00',
+  side: THREE.DoubleSide,
+  transparent: true,
+  opacity: 0.9,
+});
+
+export const MAT_PORT_ORIGIN_BEAM = new THREE.MeshBasicMaterial({
+  color: '#ffae00',
+  transparent: true,
+  opacity: 0.35,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+});
+
+export const MAT_INVISIBLE_HIT = new THREE.MeshBasicMaterial({
+  transparent: true,
+  opacity: 0,
+  depthWrite: false,
+});
+
+export const MAT_ALERT_BEACON = new THREE.MeshStandardMaterial({
+  color: '#ef4444',
+  emissive: '#dc2626',
+  emissiveIntensity: 1.8,
+  toneMapped: false,
+});
+
+export const MAT_SELECTED_RING = new THREE.MeshBasicMaterial({
+  color: '#ff7b00',
+  side: THREE.DoubleSide,
+});
+
+export const MAT_SKIN_TONE = new THREE.MeshStandardMaterial({
+  color: '#f2c6a0',
+  roughness: 0.65,
+});
+
+export const MAT_GRAVEL_PAD = new THREE.MeshStandardMaterial({
+  color: '#b9ae9a',
+  roughness: 0.9,
+});
+
+export const MAT_HELIPAD_RING = new THREE.MeshBasicMaterial({
+  color: '#facc15',
+});
+
+export const MAT_BLUE_ACCENT = new THREE.MeshStandardMaterial({
+  color: '#1b6ed6',
+  metalness: 0.45,
+  roughness: 0.3,
+});
+
+export const MAT_SURVEY_CURSOR = new THREE.MeshBasicMaterial({
+  color: '#38bdf8',
+  transparent: true,
+  opacity: 0.8,
+  side: THREE.DoubleSide,
+});
+
+export const MAT_GHOST_FOOTPRINT_VALID = new THREE.MeshBasicMaterial({
+  color: '#10b981',
+  transparent: true,
+  opacity: 0.32,
+  side: THREE.DoubleSide,
+  depthWrite: false,
+});
+
+export const MAT_GHOST_FOOTPRINT_INVALID = new THREE.MeshBasicMaterial({
+  color: '#ef4444',
+  transparent: true,
+  opacity: 0.32,
+  side: THREE.DoubleSide,
+  depthWrite: false,
+});
+
+export const MAT_GHOST_RIM_VALID = new THREE.MeshBasicMaterial({
+  color: '#34d399',
+});
+
+export const MAT_GHOST_RIM_INVALID = new THREE.MeshBasicMaterial({
+  color: '#f87171',
+});
+
+export const MAT_ZONE_OILFIELD = new THREE.MeshBasicMaterial({
+  color: '#22c55e',
+  transparent: true,
+  opacity: 0.07,
+  depthWrite: false,
+});
+
+export const MAT_ZONE_REFINERY = new THREE.MeshBasicMaterial({
+  color: '#22c55e',
+  transparent: true,
+  opacity: 0.08,
+  depthWrite: false,
+});
+
+export const MAT_ZONE_OFFSHORE = new THREE.MeshBasicMaterial({
+  color: '#38bdf8',
+  transparent: true,
+  opacity: 0.14,
+  depthWrite: false,
+});
+
 /** Cached per-fluid materials so pipelines & tanks never recreate WebGL materials */
 const fluidMatCache = new Map<string, THREE.MeshStandardMaterial>();
 
@@ -255,6 +407,38 @@ export function getFluidMaterial(fluid: FluidType, active = true): THREE.MeshSta
   return mat;
 }
 
+const carBodyMatCache = new Map<string, THREE.MeshStandardMaterial>();
+
+export function getCarBodyMaterial(color: string): THREE.MeshStandardMaterial {
+  let mat = carBodyMatCache.get(color);
+  if (!mat) {
+    mat = new THREE.MeshStandardMaterial({
+      color,
+      metalness: 0.42,
+      roughness: 0.26,
+      envMapIntensity: 1.1,
+    });
+    carBodyMatCache.set(color, mat);
+  }
+  return mat;
+}
+
+const ghostArrowMatCache = new Map<string, THREE.MeshBasicMaterial>();
+
+export function getGhostArrowMaterial(color: string): THREE.MeshBasicMaterial {
+  let mat = ghostArrowMatCache.get(color);
+  if (!mat) {
+    mat = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.9,
+    });
+    ghostArrowMatCache.set(color, mat);
+  }
+  return mat;
+}
+
 export function updateStrataClipZ(worldZ: number): void {
   strataClipPlane.constant = worldZ;
 }
+

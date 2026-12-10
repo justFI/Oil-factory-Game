@@ -7,6 +7,7 @@ import {
   FluidType,
   MilestoneTask,
   PipeEdge,
+  PipePoint,
   SimulationState,
 } from './types';
 import { canPlaceBuilding, findMatchingReservoir } from './worldGen';
@@ -252,7 +253,8 @@ export function connectPipe(
   fromBuildingId: string,
   fromPortId: string,
   toBuildingId: string,
-  toPortId: string
+  toPortId: string,
+  precomputedPath?: PipePoint[]
 ): { ok: boolean; pipe?: PipeEdge; reasonKey?: string } {
   if (fromBuildingId === toBuildingId) return { ok: false, reasonKey: 'same_building' };
 
@@ -290,7 +292,10 @@ export function connectPipe(
     return { ok: false, reasonKey: 'incompatible_fluid' };
   }
 
-  const path = routePipePath(fromB, fromPortId, toB, toPortId, state.buildings, state.pipes);
+  const path =
+    precomputedPath && precomputedPath.length >= 2
+      ? precomputedPath
+      : routePipePath(fromB, fromPortId, toB, toPortId, state.buildings, state.pipes);
   if (!path) return { ok: false, reasonKey: 'no_route' };
 
   // Lock generic building fluid types on connection

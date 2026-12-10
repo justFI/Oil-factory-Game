@@ -12,7 +12,7 @@ import {
 import { loadGameState, saveGameState } from '../sim/persistence';
 import { checkPortCompatibility } from '../sim/pipeRouter';
 import { createCareerState, createSandboxState, createShowcaseState } from '../sim/presets';
-import { BuildingKind, GameMode, Locale, SimulationState } from '../sim/types';
+import { BuildingKind, GameMode, Locale, PipePoint, SimulationState } from '../sim/types';
 
 export type ActiveTool = 'select' | 'survey' | 'build' | 'pipe' | 'demolish';
 
@@ -79,7 +79,12 @@ interface GameStore {
   tryUpgradeSelected: () => void;
   tryDemolishBuilding: (id: string) => void;
   tryRemovePipe: (pipeId: string) => void;
-  handlePortClick: (buildingId: string, portId: string, direction: 'in' | 'out') => void;
+  handlePortClick: (
+    buildingId: string,
+    portId: string,
+    direction: 'in' | 'out',
+    precomputedPath?: PipePoint[]
+  ) => void;
   advanceTick: (dt: number) => void;
   saveNow: () => void;
 }
@@ -192,7 +197,16 @@ export const useGameStore = create<GameStore>((set, get) => ({
       hoveredPort: null,
     }),
 
-  setHoveredPort: (hoveredPort) => set({ hoveredPort }),
+  setHoveredPort: (hoveredPort) => {
+    const cur = get().hoveredPort;
+    if (
+      cur?.buildingId === hoveredPort?.buildingId &&
+      cur?.portId === hoveredPort?.portId
+    ) {
+      return;
+    }
+    set({ hoveredPort });
+  },
 
   startPipeFromPort: (buildingId, portId, direction) => {
     soundEngine.playPipeConnect();
@@ -297,7 +311,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
     }
   },
 
-  handlePortClick: (buildingId, portId, direction) => {
+  handlePortClick: (buildingId, portId, direction, precomputedPath) => {
     const { sim, pendingPipeOrigin } = get();
     if (!pendingPipeOrigin) {
       // Support bidirectional starting: click EITHER an OUT port or an IN port first!
@@ -349,7 +363,14 @@ export const useGameStore = create<GameStore>((set, get) => ({
       compat?.toPortId ??
       (pendingPipeOrigin.direction === 'out' ? portId : pendingPipeOrigin.portId);
 
-    const res = connectPipe(sim, fromBuildingId, fromPortId, toBuildingId, toPortId);
+    const res = connectPipe(
+      sim,
+      fromBuildingId,
+      fromPortId,
+      toBuildingId,
+      toPortId,
+      precomputedPath
+    );
     if (!res.ok) {
       soundEngine.playError();
       set({
