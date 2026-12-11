@@ -1,15 +1,21 @@
 import * as THREE from 'three';
 import { FLUID_META } from '../sim/catalog';
 import { FluidType } from '../sim/types';
+import { getProceduralTextures } from './ProceduralTextures';
 
 /** Shared Z-axis clipping plane for the subsurface geological cutaway slider */
 export const strataClipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 22.5);
 
+const _tex = getProceduralTextures();
+
 export const MAT_STEEL = new THREE.MeshStandardMaterial({
   color: '#dce3ec',
   metalness: 0.78,
-  roughness: 0.24,
-  envMapIntensity: 1.15,
+  roughness: 0.34,
+  roughnessMap: _tex.brushedMetal,
+  normalMap: _tex.brushedMetalNormal,
+  normalScale: new THREE.Vector2(0.32, 0.32),
+  envMapIntensity: 1.18,
 });
 
 export const MAT_CHROME = new THREE.MeshStandardMaterial({
@@ -22,7 +28,10 @@ export const MAT_CHROME = new THREE.MeshStandardMaterial({
 export const MAT_DARK_STEEL = new THREE.MeshStandardMaterial({
   color: '#343e4d',
   metalness: 0.68,
-  roughness: 0.36,
+  roughness: 0.44,
+  roughnessMap: _tex.brushedMetal,
+  normalMap: _tex.brushedMetalNormal,
+  normalScale: new THREE.Vector2(0.28, 0.28),
   envMapIntensity: 0.95,
 });
 
@@ -145,7 +154,10 @@ export const MAT_CUTAWAY_INTERIOR_GLOW = new THREE.MeshStandardMaterial({
 export const MAT_CUTAWAY_SHELL_DOUBLE = new THREE.MeshStandardMaterial({
   color: '#d4dce7',
   metalness: 0.74,
-  roughness: 0.26,
+  roughness: 0.34,
+  roughnessMap: _tex.brushedMetal,
+  normalMap: _tex.brushedMetalNormal,
+  normalScale: new THREE.Vector2(0.28, 0.28),
   envMapIntensity: 1.15,
   side: THREE.DoubleSide,
 });
@@ -313,6 +325,9 @@ export const MAT_ALERT_BEACON = new THREE.MeshStandardMaterial({
 export const MAT_SELECTED_RING = new THREE.MeshBasicMaterial({
   color: '#ff7b00',
   side: THREE.DoubleSide,
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
+  polygonOffsetUnits: -4,
 });
 
 export const MAT_SKIN_TONE = new THREE.MeshStandardMaterial({
@@ -327,6 +342,9 @@ export const MAT_GRAVEL_PAD = new THREE.MeshStandardMaterial({
 
 export const MAT_HELIPAD_RING = new THREE.MeshBasicMaterial({
   color: '#facc15',
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
+  polygonOffsetUnits: -4,
 });
 
 export const MAT_BLUE_ACCENT = new THREE.MeshStandardMaterial({
@@ -340,6 +358,9 @@ export const MAT_SURVEY_CURSOR = new THREE.MeshBasicMaterial({
   transparent: true,
   opacity: 0.8,
   side: THREE.DoubleSide,
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
+  polygonOffsetUnits: -4,
 });
 
 export const MAT_GHOST_FOOTPRINT_VALID = new THREE.MeshBasicMaterial({
@@ -348,6 +369,9 @@ export const MAT_GHOST_FOOTPRINT_VALID = new THREE.MeshBasicMaterial({
   opacity: 0.32,
   side: THREE.DoubleSide,
   depthWrite: false,
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
+  polygonOffsetUnits: -4,
 });
 
 export const MAT_GHOST_FOOTPRINT_INVALID = new THREE.MeshBasicMaterial({
@@ -356,14 +380,23 @@ export const MAT_GHOST_FOOTPRINT_INVALID = new THREE.MeshBasicMaterial({
   opacity: 0.32,
   side: THREE.DoubleSide,
   depthWrite: false,
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
+  polygonOffsetUnits: -4,
 });
 
 export const MAT_GHOST_RIM_VALID = new THREE.MeshBasicMaterial({
   color: '#34d399',
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
+  polygonOffsetUnits: -4,
 });
 
 export const MAT_GHOST_RIM_INVALID = new THREE.MeshBasicMaterial({
   color: '#f87171',
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
+  polygonOffsetUnits: -4,
 });
 
 export const MAT_ZONE_OILFIELD = new THREE.MeshBasicMaterial({
@@ -371,6 +404,9 @@ export const MAT_ZONE_OILFIELD = new THREE.MeshBasicMaterial({
   transparent: true,
   opacity: 0.07,
   depthWrite: false,
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
+  polygonOffsetUnits: -4,
 });
 
 export const MAT_ZONE_REFINERY = new THREE.MeshBasicMaterial({
@@ -378,6 +414,9 @@ export const MAT_ZONE_REFINERY = new THREE.MeshBasicMaterial({
   transparent: true,
   opacity: 0.08,
   depthWrite: false,
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
+  polygonOffsetUnits: -4,
 });
 
 export const MAT_ZONE_OFFSHORE = new THREE.MeshBasicMaterial({
@@ -385,6 +424,9 @@ export const MAT_ZONE_OFFSHORE = new THREE.MeshBasicMaterial({
   transparent: true,
   opacity: 0.14,
   depthWrite: false,
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
+  polygonOffsetUnits: -4,
 });
 
 /** Cached per-fluid materials so pipelines & tanks never recreate WebGL materials */

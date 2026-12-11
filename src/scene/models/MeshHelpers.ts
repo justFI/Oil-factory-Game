@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BUILDING_CATALOG } from '../../sim/catalog';
+import { BUILDING_CATALOG, BUILDING_SPECS } from '../../sim/catalog';
 import { BuildingInstance, FluidType } from '../../sim/types';
 import {
   MAT_BLUE_BRAND,
@@ -136,7 +136,8 @@ export function disableRaycastRecursive(root: THREE.Object3D): void {
 }
 
 export function getPrimaryFillRatio(b: BuildingInstance): { fluid?: FluidType; ratio: number } {
-  const cap = BUILDING_CATALOG[b.kind].tankCapacity * (b.level === 2 ? 1.55 : 1);
+  const capMult = b.level >= 2 ? (b.specId ? BUILDING_SPECS[b.specId]?.capMult ?? 1.5 : 1.5) : 1;
+  const cap = BUILDING_CATALOG[b.kind].tankCapacity * capMult;
   if (b.assignedFluid) {
     return { fluid: b.assignedFluid, ratio: (b.buffers[b.assignedFluid] ?? 0) / cap };
   }
@@ -161,6 +162,7 @@ export function createScaleWorker(
   const group = new THREE.Group();
   group.position.set(position[0], position[1], position[2]);
   group.rotation.y = rotationY;
+  group.userData.lodDetail = true;
 
   // Boots
   addMesh(group, boxGeo(0.1, 0.18, 0.14), MAT_CHARCOAL, { pos: [-0.08, 0.09, 0] });

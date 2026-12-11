@@ -40,6 +40,7 @@ import {
 } from './CutawayMaterials';
 import { createDistillationTowerVisual } from './models/DistillationTowerBuilder';
 import {
+  createExportTerminalVisual,
   createFrackingRigVisual,
   createGasStationVisual,
   createLoadingBayVisual,
@@ -64,6 +65,7 @@ import {
   createFlareStackVisual,
   createStorageTankVisual,
 } from './models/RefineryUnitsBuilders';
+import { computeSquashStretch } from './MathAndFeel';
 
 function createFacilityVisual(
   kind: BuildingKind,
@@ -92,6 +94,8 @@ function createFacilityVisual(
       return createOffshoreRigVisual(cutaway, isGhost);
     case 'loading_bay':
       return createLoadingBayVisual(building, isGhost);
+    case 'export_terminal':
+      return createExportTerminalVisual(cutaway, building, isGhost);
     case 'gas_station':
       return createGasStationVisual(cutaway, building, isGhost);
   }
@@ -105,6 +109,11 @@ interface BuildingEntry {
   visual: FacilityVisual;
   alertMesh: THREE.Mesh;
   portKeys: string[];
+  spawnAnimT: number;
+  lastLevel: 1 | 2;
+  boundsSphere: THREE.Sphere;
+  lodDetailGroups: THREE.Object3D[];
+  lodHidden: boolean;
 }
 
 interface PortEntry {
@@ -175,6 +184,12 @@ export class BuildingsAndPortsManager {
   // Pooled plain DOM badges projected via Three.js camera (zero React roots, zero layout thrash)
   private readonly labelPool: PooledLabelEl[] = [];
   private activeLabels: ActiveLabelSpec[] = [];
+  private readonly popupPool: Array<{
+    el: HTMLDivElement;
+    visible: boolean;
+    lastText: string;
+    lastClass: string;
+  }> = [];
 
   private readonly geoAlertOcta = getSharedGeo(
     'octa:0.36,0',
@@ -210,7 +225,11 @@ export class BuildingsAndPortsManager {
     return this.activePortHitMeshes;
   }
 
-  public syncBuildings(buildings: BuildingInstance[], cutaway: boolean): void {
+  public syncBuildings(
+    buildings: BuildingInstance[],
+    cutaway: boolean,
+    animateNew = true
+  ): void {
     const liveIds = new Set<string>();
     let changed = false;
 
@@ -218,6 +237,10 @@ export class BuildingsAndPortsManager {
       liveIds.add(b.id);
       const existing = this.buildingsMap.get(b.id);
       if (existing) {
+        if (b.level > existing.lastLevel) {
+          existing.lastLevel = b.level;
+          if (animateNew) existing.spawnAnimT = 0.35;
+        }
         existing.visual.syncVisual?.(cutaway, b);
         continue;
       }
@@ -237,8 +260,12 @@ export class BuildingsAndPortsManager {
       const visual = createFacilityVisual(b.kind, cutaway, b, false);
       bodyGroup.add(visual.group);
 
-      // Tag descendants with buildingId so raycast hits resolve immediately
+      const lodDetailGroups: THREE.Object3D[] = [];
+      // Tag descendants with buildingId so raycast hits resolve immediately, and collect LOD detail groups
       visual.group.traverse((obj) => {
+        if (obj.userData?.lodDetail) {
+          lodDetailGroups.push(obj);
+        }
         if (obj instanceof THREE.Mesh && obj.raycast !== NOOP_RAYCAST) {
           obj.userData.hitKind = 'building';
           obj.userData.buildingId = b.id;
@@ -264,6 +291,15 @@ export class BuildingsAndPortsManager {
         portKeys.push(key);
       }
 
+      const radius = Math.max(size.w, size.d) * CELL_SIZE * 0.72 + (b.kind === 'distillation_tower' ? 5.0 : 2.8);
+      const boundsSphere = new THREE.Sphere(new THREE.Vector3(wx, 2.2, wz), radius);
+
+      const initialAnimT = animateNew ? 0 : 1;
+      if (initialAnimT < 1) {
+        const sq = computeSquashStretch(0);
+        bodyGroup.scale.set(sq.scaleXZ, sq.scaleY, sq.scaleXZ);
+      }
+
       this.buildingsGroup.add(entryRoot);
       this.buildingsMap.set(b.id, {
         id: b.id,
@@ -273,6 +309,11 @@ export class BuildingsAndPortsManager {
         visual,
         alertMesh,
         portKeys,
+        spawnAnimT: initialAnimT,
+        lastLevel: b.level,
+        boundsSphere,
+        lodDetailGroups,
+        lodHidden: false,
       });
       changed = true;
     }
@@ -628,6 +669,74 @@ export class BuildingsAndPortsManager {
     }
   }
 
+  /** Projects rising 3D world popups (+$xxx, contracts, carbon tax, sonar echoes) with zero React overhead */
+  public projectWorldPopups(
+    camera: THREE.Camera,
+    width: number,
+    height: number,
+    sim: SimulationState
+  ): void {
+    const popups = sim.worldPopups;
+    while (this.popupPool.length < popups.length) {
+      const el = document.createElement('div');
+      el.style.position = 'absolute';
+      el.style.top = '0';
+      el.style.left = '0';
+      el.style.pointerEvents = 'none';
+      el.style.willChange = 'transform, opacity';
+      el.style.display = 'none';
+      this.overlayRoot.appendChild(el);
+      this.popupPool.push({ el, visible: false, lastText: '', lastClass: '' });
+    }
+
+    const halfW = width * 0.5;
+    const halfH = height * 0.5;
+
+    for (let i = 0; i < this.popupPool.length; i++) {
+      const slot = this.popupPool[i];
+      if (i >= popups.length) {
+        if (slot.visible) {
+          slot.visible = false;
+          slot.el.style.display = 'none';
+        }
+        continue;
+      }
+
+      const pop = popups[i];
+      const frac = Math.min(1, pop.age / Math.max(0.1, pop.ttl));
+      const riseY = pop.wy + frac * 3.1;
+      _projVec.set(pop.wx, riseY, pop.wz).project(camera);
+
+      if (_projVec.z > 1 || _projVec.z < -1) {
+        if (slot.visible) {
+          slot.visible = false;
+          slot.el.style.display = 'none';
+        }
+        continue;
+      }
+
+      const cls = `world-popup tone-${pop.tone}`;
+      if (slot.lastClass !== cls) {
+        slot.lastClass = cls;
+        slot.el.className = cls;
+      }
+      if (slot.lastText !== pop.text) {
+        slot.lastText = pop.text;
+        slot.el.textContent = pop.text;
+      }
+
+      const sx = (_projVec.x * halfW + halfW).toFixed(1);
+      const sy = (-_projVec.y * halfH + halfH).toFixed(1);
+      const opacity = frac < 0.7 ? 1 : Math.max(0, 1 - (frac - 0.7) / 0.3);
+      if (!slot.visible) {
+        slot.visible = true;
+        slot.el.style.display = 'inline-flex';
+      }
+      slot.el.style.transform = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, -50%)`;
+      slot.el.style.opacity = opacity.toFixed(2);
+    }
+  }
+
   private getOrCreateGhost(kind: BuildingKind): CachedGhostEntry {
     const cached = this.ghostCache.get(kind);
     if (cached) return cached;
@@ -727,14 +836,59 @@ export class BuildingsAndPortsManager {
     }
   }
 
-  public update(elapsed: number, delta: number, sim: SimulationState): void {
-    // 1. Animate buildings & sync alert beacons live
+  public update(
+    elapsed: number,
+    delta: number,
+    sim: SimulationState,
+    frustum?: THREE.Frustum,
+    cameraPos?: THREE.Vector3
+  ): { culledCount: number } {
+    let culledCount = 0;
+
+    // 1. Animate buildings (with Frustum Culling #04, 10% Hysteresis LOD #03, Squash&Stretch #19)
     for (let i = 0; i < sim.buildings.length; i++) {
       const b = sim.buildings[i];
       const entry = this.buildingsMap.get(b.id);
       if (!entry) continue;
+
+      // Squash & stretch landing / upgrade pop
+      if (entry.spawnAnimT < 1) {
+        entry.spawnAnimT = Math.min(1, entry.spawnAnimT + delta / 0.28);
+        const sq = computeSquashStretch(entry.spawnAnimT);
+        entry.bodyGroup.scale.set(sq.scaleXZ, sq.scaleY, sq.scaleXZ);
+      }
+
+      // Frustum culling: skip animation work for off-screen facilities
+      if (frustum && !frustum.intersectsSphere(entry.boundsSphere)) {
+        culledCount++;
+        continue;
+      }
+
+      // Distance LOD with 10% hysteresis band (hide workers > 66, show < 60)
+      if (cameraPos && entry.lodDetailGroups.length > 0) {
+        const dist = cameraPos.distanceTo(entry.boundsSphere.center);
+        if (!entry.lodHidden && dist > 66) {
+          entry.lodHidden = true;
+          for (let k = 0; k < entry.lodDetailGroups.length; k++) {
+            entry.lodDetailGroups[k].visible = false;
+          }
+        } else if (entry.lodHidden && dist < 60) {
+          entry.lodHidden = false;
+          for (let k = 0; k < entry.lodDetailGroups.length; k++) {
+            entry.lodDetailGroups[k].visible = true;
+          }
+        }
+      }
+
       entry.visual.update?.(elapsed, delta, b);
-      entry.alertMesh.visible = Boolean(b.alertKey && b.alertKey !== 'idle');
+
+      const showAlert = Boolean(b.alertKey && b.alertKey !== 'idle' && b.alertKey !== 'valve_held');
+      entry.alertMesh.visible = showAlert;
+      if (showAlert) {
+        entry.alertMesh.rotation.y = elapsed * 2.6;
+        const baseY = b.kind === 'distillation_tower' ? 11.4 : 4.2;
+        entry.alertMesh.position.y = baseY + Math.sin(elapsed * 4.5) * 0.22;
+      }
     }
 
     // 2. Animate visible port beacons (pulsing orbs, rings & bobbing arrows)
@@ -755,6 +909,8 @@ export class BuildingsAndPortsManager {
         pe.orbMesh.scale.setScalar(pe.baseRadius * (pe.isHovered ? 1.25 : 1));
       }
     }
+
+    return { culledCount };
   }
 
   public dispose(): void {
@@ -768,6 +924,10 @@ export class BuildingsAndPortsManager {
       slot.root.remove();
     }
     this.labelPool.length = 0;
+    for (const slot of this.popupPool) {
+      slot.el.remove();
+    }
+    this.popupPool.length = 0;
     this.activeLabels = [];
     this.root.clear();
   }

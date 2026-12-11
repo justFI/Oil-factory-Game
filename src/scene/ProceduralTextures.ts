@@ -233,17 +233,72 @@ function buildHazardStripeTexture(): THREE.CanvasTexture {
   return finalizeTexture(canvas, 14, 1);
 }
 
+/**
+ * #12 Normal map & #13 PBR maps:
+ * Converts a grayscale height canvas into a tangent-space normal map.
+ * Uses linear data (NoColorSpace, NOT sRGB) as required for normal vectors.
+ */
+function heightCanvasToNormalTexture(
+  srcCanvas: HTMLCanvasElement,
+  strength: number,
+  repeatX: number,
+  repeatY: number
+): THREE.CanvasTexture {
+  const w = srcCanvas.width;
+  const h = srcCanvas.height;
+  const srcCtx = srcCanvas.getContext('2d')!;
+  const srcData = srcCtx.getImageData(0, 0, w, h).data;
+
+  const [outCanvas, outCtx] = makeCanvas(w, h);
+  const outImg = outCtx.createImageData(w, h);
+  const dst = outImg.data;
+
+  const sampleH = (x: number, y: number): number => {
+    const wx = ((x % w) + w) % w;
+    const wy = ((y % h) + h) % h;
+    const idx = (wy * w + wx) * 4;
+    return (srcData[idx] * 0.299 + srcData[idx + 1] * 0.587 + srcData[idx + 2] * 0.114) / 255;
+  };
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const hL = sampleH(x - 1, y);
+      const hR = sampleH(x + 1, y);
+      const hU = sampleH(x, y - 1);
+      const hD = sampleH(x, y + 1);
+
+      const dx = (hL - hR) * strength;
+      const dy = (hU - hD) * strength;
+      const dz = 1.0;
+      const len = Math.hypot(dx, dy, dz);
+
+      const idx = (y * w + x) * 4;
+      dst[idx] = Math.round(((dx / len) * 0.5 + 0.5) * 255);
+      dst[idx + 1] = Math.round(((dy / len) * 0.5 + 0.5) * 255);
+      dst[idx + 2] = Math.round(((dz / len) * 0.5 + 0.5) * 255);
+      dst[idx + 3] = 255;
+    }
+  }
+
+  outCtx.putImageData(outImg, 0, 0);
+  return finalizeTexture(outCanvas, repeatX, repeatY, false);
+}
+
 export interface ProceduralTextureBundle {
   grass: THREE.CanvasTexture;
   concrete: THREE.CanvasTexture;
+  concreteNormal: THREE.CanvasTexture;
   asphalt: THREE.CanvasTexture;
+  asphaltNormal: THREE.CanvasTexture;
   topsoil: THREE.CanvasTexture;
   sandstone: THREE.CanvasTexture;
   caprock: THREE.CanvasTexture;
   shale: THREE.CanvasTexture;
   bedrock: THREE.CanvasTexture;
   seabed: THREE.CanvasTexture;
+  strataNormal: THREE.CanvasTexture;
   brushedMetal: THREE.CanvasTexture;
+  brushedMetalNormal: THREE.CanvasTexture;
   hazardStripe: THREE.CanvasTexture;
 }
 
@@ -251,17 +306,26 @@ let cachedBundle: ProceduralTextureBundle | null = null;
 
 export function getProceduralTextures(): ProceduralTextureBundle {
   if (cachedBundle) return cachedBundle;
+  const concrete = buildConcreteTexture();
+  const asphalt = buildAsphaltTexture();
+  const caprock = buildStrataTexture('#707884', '#5c6470', '#87909c', 403, true);
+  const brushedMetal = buildBrushedMetalTexture();
+
   cachedBundle = {
     grass: buildGrassTexture(),
-    concrete: buildConcreteTexture(),
-    asphalt: buildAsphaltTexture(),
+    concrete,
+    concreteNormal: heightCanvasToNormalTexture(concrete.image as HTMLCanvasElement, 1.8, 5, 10),
+    asphalt,
+    asphaltNormal: heightCanvasToNormalTexture(asphalt.image as HTMLCanvasElement, 1.4, 1, 10),
     topsoil: buildStrataTexture('#9b6c42', '#825530', '#b28154', 401),
     sandstone: buildStrataTexture('#caa169', '#b58a51', '#d9b580', 402),
-    caprock: buildStrataTexture('#707884', '#5c6470', '#87909c', 403, true),
+    caprock,
     shale: buildStrataTexture('#3d434e', '#2d323b', '#505866', 404, true),
     bedrock: buildStrataTexture('#21262f', '#171b22', '#313742', 405, true),
     seabed: buildStrataTexture('#8f8567', '#786f54', '#a89e7e', 406),
-    brushedMetal: buildBrushedMetalTexture(),
+    strataNormal: heightCanvasToNormalTexture(caprock.image as HTMLCanvasElement, 1.5, 4, 1),
+    brushedMetal,
+    brushedMetalNormal: heightCanvasToNormalTexture(brushedMetal.image as HTMLCanvasElement, 0.9, 2, 2),
     hazardStripe: buildHazardStripeTexture(),
   };
   return cachedBundle;

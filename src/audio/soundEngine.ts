@@ -1,6 +1,8 @@
 class IndustrialSoundEngine {
   private ctx: AudioContext | null = null;
   public enabled = true;
+  private lastCashTime = 0;
+  private lastWarnTime = 0;
 
   private ensureContext(): AudioContext | null {
     if (!this.enabled || typeof window === 'undefined') return null;
@@ -51,6 +53,23 @@ class IndustrialSoundEngine {
     osc.stop(now + 0.11);
   }
 
+  public playValveClick(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.exponentialRampToValueAtTime(210, now + 0.055);
+    gain.gain.setValueAtTime(0.06, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.07);
+  }
+
   public playSeismicPing(found: boolean): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -66,6 +85,46 @@ class IndustrialSoundEngine {
     gain.connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.36);
+  }
+
+  public playCashChime(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (now - this.lastCashTime < 0.35) return;
+    this.lastCashTime = now;
+    [880, 1174.66].forEach((freq, i) => {
+      const t0 = now + i * 0.055;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t0);
+      gain.gain.setValueAtTime(0.055, t0);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.14);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.15);
+    });
+  }
+
+  public playContractComplete(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((freq, i) => {
+      const now = ctx.currentTime + i * 0.065;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now);
+      gain.gain.setValueAtTime(0.11, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.25);
+    });
   }
 
   public playMilestone(): void {
@@ -84,6 +143,46 @@ class IndustrialSoundEngine {
       gain.connect(ctx.destination);
       osc.start(now);
       osc.stop(now + 0.26);
+    });
+  }
+
+  public playAchievement(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const notes = [587.33, 739.99, 880, 1174.66, 1479.98];
+    notes.forEach((freq, i) => {
+      const now = ctx.currentTime + i * 0.07;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      gain.gain.setValueAtTime(0.09, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.31);
+    });
+  }
+
+  public playWarningBeep(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (now - this.lastWarnTime < 1.2) return;
+    this.lastWarnTime = now;
+    [0, 0.14].forEach((offset) => {
+      const t0 = now + offset;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(320, t0);
+      gain.gain.setValueAtTime(0.06, t0);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.1);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.11);
     });
   }
 

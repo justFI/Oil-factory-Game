@@ -97,6 +97,7 @@ export class TerrainManager {
   public readonly root = new THREE.Group();
   private readonly hitPlane: THREE.Mesh;
   private readonly waterMesh: THREE.Mesh;
+  private readonly oceanSurfaceMat: THREE.ShaderMaterial;
   private readonly foamMesh: THREE.Mesh;
   private readonly cutawayFrameGroup = new THREE.Group();
 
@@ -137,6 +138,8 @@ export class TerrainManager {
       mkMat(
         new THREE.MeshStandardMaterial({
           map,
+          normalMap: tex.strataNormal,
+          normalScale: new THREE.Vector2(0.45, 0.45),
           roughness,
           metalness: 0.04,
           clippingPlanes: [strataClipPlane],
@@ -163,6 +166,8 @@ export class TerrainManager {
     const concreteMat = mkMat(
       new THREE.MeshStandardMaterial({
         map: tex.concrete,
+        normalMap: tex.concreteNormal,
+        normalScale: new THREE.Vector2(0.4, 0.4),
         roughness: 0.78,
         metalness: 0.08,
         clippingPlanes: [strataClipPlane],
@@ -171,6 +176,8 @@ export class TerrainManager {
     const asphaltMat = mkMat(
       new THREE.MeshStandardMaterial({
         map: tex.asphalt,
+        normalMap: tex.asphaltNormal,
+        normalScale: new THREE.Vector2(0.45, 0.45),
         roughness: 0.84,
         metalness: 0.06,
         clippingPlanes: [strataClipPlane],
@@ -181,6 +188,9 @@ export class TerrainManager {
         map: tex.hazardStripe,
         roughness: 0.55,
         metalness: 0.1,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -4,
         clippingPlanes: [strataClipPlane],
       })
     );
@@ -278,13 +288,61 @@ export class TerrainManager {
       receiveShadow: true,
     });
 
-    // 4. Offshore Seabed, Animated Water & Foam
+    // 4. Offshore Seabed, Animated Water Volume & Custom GLSL Ocean Surface Shader (#05)
     addMesh(terrainVisuals, boxGeo(OFFSHORE_W, 0.6, MAP_D), seabedMat, {
       pos: [MAP_W / 2 - OFFSHORE_W / 2, -3.2, 0],
       receiveShadow: true,
     });
     this.waterMesh = addMesh(terrainVisuals, boxGeo(OFFSHORE_W, 2.78, MAP_D), waterMat, {
       pos: [MAP_W / 2 - OFFSHORE_W / 2, -1.52, 0],
+    });
+    this.oceanSurfaceMat = mkMat(
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        uniforms: {
+          uTime: { value: 0 },
+          uClipZ: { value: 22.5 },
+          uShallowColor: { value: new THREE.Color('#38bdf8') },
+          uDeepColor: { value: new THREE.Color('#0c63a5') },
+          uFoamColor: { value: new THREE.Color('#effaff') },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          varying vec3 vWorldPos;
+          void main() {
+            vUv = uv;
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vWorldPos = wp.xyz;
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          uniform float uTime;
+          uniform float uClipZ;
+          uniform vec3 uShallowColor;
+          uniform vec3 uDeepColor;
+          uniform vec3 uFoamColor;
+          varying vec2 vUv;
+          varying vec3 vWorldPos;
+          void main() {
+            if (vWorldPos.z > uClipZ) discard;
+            float w1 = sin(vUv.x * 22.0 + uTime * 1.9 + sin(vUv.y * 14.0 - uTime * 1.1) * 0.7);
+            float w2 = cos(vUv.y * 34.0 - uTime * 1.45 + vUv.x * 10.0);
+            float crest = smoothstep(0.55, 0.98, 0.5 + 0.25 * w1 + 0.25 * w2);
+            float shoreBand = smoothstep(0.14, 0.0, vUv.x);
+            float shoreRipple = smoothstep(0.35, 0.85, sin(vUv.x * 55.0 - uTime * 2.8) * 0.5 + 0.5);
+            vec3 base = mix(uShallowColor, uDeepColor, smoothstep(0.05, 0.85, vUv.x));
+            vec3 col = mix(base, uFoamColor, clamp(crest * 0.34 + shoreBand * shoreRipple * 0.75, 0.0, 1.0));
+            float alpha = mix(0.68, 0.82, crest * 0.4 + shoreBand * 0.5);
+            gl_FragColor = vec4(col, alpha);
+          }
+        `,
+      })
+    );
+    addMesh(terrainVisuals, planeGeo(OFFSHORE_W, MAP_D), this.oceanSurfaceMat, {
+      pos: [MAP_W / 2 - OFFSHORE_W / 2, -0.11, 0],
+      rot: [-Math.PI / 2, 0, 0],
     });
     this.foamMesh = addMesh(terrainVisuals, boxGeo(0.42, 0.05, MAP_D - 0.4), foamMat, {
       pos: [24.15, -0.09, 0],
@@ -540,6 +598,9 @@ export class TerrainManager {
       new THREE.MeshStandardMaterial({
         color: '#f5c542',
         roughness: 0.45,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -4,
         clippingPlanes: [strataClipPlane],
       })
     );
@@ -597,7 +658,7 @@ export class TerrainManager {
     this.cutawayFrameGroup.visible = cutaway;
   }
 
-  public syncReservoirs(reservoirs: Reservoir[], cutaway: boolean): void {
+  public syncReservoirs(reservoirs: Reservoir[], _cutaway: boolean): void {
     const activeIds = new Set<string>();
 
     for (const res of reservoirs) {
@@ -612,7 +673,8 @@ export class TerrainManager {
       const fillRatio = Math.max(0.15, res.remaining / res.capacity);
       vis.oilPocketMesh.scale.y = fillRatio;
       vis.discoveredGroup.visible = res.discovered;
-      vis.undiscoveredMesh.visible = !res.discovered && cutaway;
+      // Never spoil undiscovered reservoirs in cutaway view — seismic survey must genuinely uncover them!
+      vis.undiscoveredMesh.visible = false;
     }
 
     for (const [id, vis] of this.reservoirVisuals) {
@@ -636,6 +698,7 @@ export class TerrainManager {
       this.reservoirSharedMats.undiscovered,
       { noRaycast: true }
     );
+    undiscoveredMesh.visible = false;
 
     const discoveredGroup = new THREE.Group();
     root.add(discoveredGroup);
@@ -693,6 +756,8 @@ export class TerrainManager {
 
     if (activeTool === 'survey' && hoverCell) {
       this.surveyCursor.visible = true;
+      const radScale = sim.unlockedTechs?.includes('seismic_3d') ? 1.35 : 1.0;
+      this.surveyCursor.scale.setScalar(radScale);
       this.surveyCursor.position.set(gridToWorldX(hoverCell.gx), 0.12, gridToWorldZ(hoverCell.gz));
     } else {
       this.surveyCursor.visible = false;
@@ -752,6 +817,8 @@ export class TerrainManager {
     const wave = Math.sin(elapsed * 1.45) * 0.045;
     this.waterMesh.position.y = -1.52 + wave;
     this.foamMesh.position.x = 24.15 + Math.sin(elapsed * 1.8) * 0.14;
+    this.oceanSurfaceMat.uniforms.uTime.value = elapsed;
+    this.oceanSurfaceMat.uniforms.uClipZ.value = strataClipPlane.constant;
 
     // Live reservoir depletion fill scale (no rebuild!)
     for (const res of sim.reservoirs) {

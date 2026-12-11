@@ -10,6 +10,7 @@ import {
   MousePointer,
   Radar,
   RotateCw,
+  Ship,
   Trash2,
   Truck,
   Waves,
@@ -17,7 +18,12 @@ import {
 } from 'lucide-react';
 import { t } from '../i18n/strings';
 import { BUILDABLE_KINDS, BUILDING_CATALOG, FLUID_META } from '../sim/catalog';
-import { getCompatibleTargets } from '../sim/pipeRouter';
+import {
+  checkPortCompatibility,
+  computePipeMetrics,
+  getCompatibleTargets,
+  routePipePath,
+} from '../sim/pipeRouter';
 import { BuildingKind } from '../sim/types';
 import { useGameStore } from '../store/useGameStore';
 
@@ -34,6 +40,7 @@ const ICONS: Record<BuildingKind, React.ReactNode> = {
   desulfurizer: <Waves size={15} />,
   flare_stack: <Flame size={15} />,
   loading_bay: <Truck size={15} />,
+  export_terminal: <Ship size={15} />,
   gas_station: <Truck size={15} />,
 };
 
@@ -44,6 +51,7 @@ export const BuildDock: React.FC = () => {
   const buildKind = useGameStore((s) => s.buildKind);
   const buildRotation = useGameStore((s) => s.buildRotation);
   const pendingPipeOrigin = useGameStore((s) => s.pendingPipeOrigin);
+  const hoveredPort = useGameStore((s) => s.hoveredPort);
   const toastMessage = useGameStore((s) => s.toastMessage);
   const structureVersion = useGameStore((s) => s.structureVersion);
 
@@ -53,7 +61,9 @@ export const BuildDock: React.FC = () => {
   const [category, setCategory] = useState<DockCategory>('all');
   const [hoveredKind, setHoveredKind] = useState<BuildingKind | null>(null);
 
-  // Compute live compatible target info when a pipe origin is selected
+  const surveyCost = sim.unlockedTechs.includes('seismic_3d') ? 220 : 350;
+
+  // Compute live compatible target info AND hovered pipe cost/hydraulic efficiency
   const pipeOriginStatus = useMemo(() => {
     if (activeTool !== 'pipe' || !pendingPipeOrigin) return null;
     const originB = sim.buildings.find((b) => b.id === pendingPipeOrigin.buildingId);
@@ -68,16 +78,56 @@ export const BuildDock: React.FC = () => {
       pendingPipeOrigin.buildingId,
       pendingPipeOrigin.portId
     );
-    const fluidKey = port.produces ?? originB.assignedFluid ?? port.accepts[0];
+    const fluidKey =
+      port.produces ??
+      (entry.singleFluidLock ? originB.assignedFluid : undefined) ??
+      port.accepts[0];
     const meta = FLUID_META[fluidKey];
+
+    let hoverMetrics: { cost: number; cells: number; cap: number; effPct: number } | null = null;
+    if (hoveredPort) {
+      const compat = checkPortCompatibility(
+        sim.buildings,
+        sim.pipes,
+        pendingPipeOrigin.buildingId,
+        pendingPipeOrigin.portId,
+        hoveredPort.buildingId,
+        hoveredPort.portId
+      );
+      if (compat?.compatible && compat.fluid) {
+        const fromB = sim.buildings.find((b) => b.id === compat.fromBuildingId);
+        const toB = sim.buildings.find((b) => b.id === compat.toBuildingId);
+        if (fromB && toB) {
+          const path = routePipePath(
+            fromB,
+            compat.fromPortId,
+            toB,
+            compat.toPortId,
+            sim.buildings,
+            sim.pipes
+          );
+          if (path) {
+            const m = computePipeMetrics(path, compat.fluid, fromB, toB, sim.unlockedTechs);
+            hoverMetrics = {
+              cost: m.buildCost,
+              cells: m.lengthCells,
+              cap: m.effectiveCapacity,
+              effPct: Math.round(m.pressureEfficiency * 100),
+            };
+          }
+        }
+      }
+    }
+
     return {
       count: targets.size,
       portLabel: locale === 'zh' ? port.labelZh : port.labelEn,
       buildingName: locale === 'zh' ? entry.shortNameZh : entry.shortNameEn,
       fluidColor: meta.color,
       fluidName: locale === 'zh' ? meta.nameZh : meta.nameEn,
+      hoverMetrics,
     };
-  }, [activeTool, pendingPipeOrigin, sim.buildings, sim.pipes, locale, structureVersion]);
+  }, [activeTool, pendingPipeOrigin, hoveredPort, sim.buildings, sim.pipes, sim.unlockedTechs, locale, structureVersion]);
 
   const filteredKinds = useMemo(() => {
     if (category === 'all') return BUILDABLE_KINDS;
@@ -86,10 +136,10 @@ export const BuildDock: React.FC = () => {
 
   const hoveredEntry = hoveredKind ? BUILDING_CATALOG[hoveredKind] : null;
 
-  // Contextual helper banner above the dock
   let statusBanner: React.ReactNode = null;
   if (activeTool === 'pipe') {
     if (pipeOriginStatus) {
+      const hm = pipeOriginStatus.hoverMetrics;
       statusBanner = (
         <div className={`toast-pill ${pipeOriginStatus.count > 0 ? 'pipe-active' : 'warn'}`}>
           <span
@@ -101,9 +151,11 @@ export const BuildDock: React.FC = () => {
               {pipeOriginStatus.buildingName} · {pipeOriginStatus.portLabel}
             </strong>
             {' — '}
-            {pipeOriginStatus.count > 0
-              ? `${pipeOriginStatus.count} ${t(locale, 'pipeCompatibleCount')}`
-              : t(locale, 'pipeNoTargets')}
+            {hm
+              ? `$${hm.cost} · ${hm.cells}格 · ${hm.cap} bbl/s (${hm.effPct}% 压效)`
+              : pipeOriginStatus.count > 0
+                ? `${pipeOriginStatus.count} ${t(locale, 'pipeCompatibleCount')}`
+                : t(locale, 'pipeNoTargets')}
           </span>
         </div>
       );
@@ -146,13 +198,12 @@ export const BuildDock: React.FC = () => {
 
   return (
     <div className="bottom-wrap">
-      {/* Hover Rich Info Popover (gives full name + description while keeping dock compact!) */}
       {hoveredEntry && (
         <div className="dock-hover-card">
           <div className="dock-hover-head">
             <strong>{locale === 'zh' ? hoveredEntry.nameZh : hoveredEntry.nameEn}</strong>
             <span className="dock-hover-meta num-mono">
-              {hoveredEntry.size.w}×{hoveredEntry.size.d} · ${hoveredEntry.cost.toLocaleString()}
+              {hoveredEntry.size.w}×{hoveredEntry.size.d} · ${hoveredEntry.cost.toLocaleString()} · -${hoveredEntry.upkeepPerSec}/s
             </span>
           </div>
           <div className="dock-hover-desc">
@@ -164,7 +215,6 @@ export const BuildDock: React.FC = () => {
       {!hoveredEntry && statusBanner}
 
       <div className="dock-shell hud-interactive">
-        {/* Compact Category Filter Pill Strip */}
         <div className="dock-cat-bar">
           {(
             [
@@ -185,7 +235,6 @@ export const BuildDock: React.FC = () => {
         </div>
 
         <div className="hud-card build-dock">
-          {/* Core Tools (Compact with Corner Hotkey Chips) */}
           <button
             className={`dock-item tool ${activeTool === 'select' ? 'selected' : ''}`}
             onClick={() => setTool('select')}
@@ -202,12 +251,12 @@ export const BuildDock: React.FC = () => {
             className={`dock-item tool ${activeTool === 'survey' ? 'selected' : ''}`}
             onClick={() => setTool('survey')}
             id="tool-survey"
-            title={`${t(locale, 'toolSurvey')} ($450, S)`}
+            title={`${t(locale, 'toolSurvey')} ($${surveyCost}, S)`}
           >
             <span className="dock-key">S</span>
             <Radar size={15} />
             <span className="dock-name">{t(locale, 'toolSurvey')}</span>
-            <span className="dock-cost">$450</span>
+            <span className="dock-cost">${surveyCost}</span>
           </button>
 
           <button
@@ -219,7 +268,7 @@ export const BuildDock: React.FC = () => {
             <span className="dock-key">P</span>
             <Cable size={15} />
             <span className="dock-name">{t(locale, 'toolPipe')}</span>
-            <span className="dock-cost">A*</span>
+            <span className="dock-cost">$25/格</span>
           </button>
 
           <button
@@ -249,7 +298,6 @@ export const BuildDock: React.FC = () => {
 
           <div className="dock-divider" />
 
-          {/* Compact Buildable Facilities */}
           {filteredKinds.map((kind) => {
             const entry = BUILDING_CATALOG[kind];
             const locked = sim.mode === 'career' && entry.unlockStage > sim.stageUnlockedMax;

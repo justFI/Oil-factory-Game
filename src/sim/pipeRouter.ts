@@ -1,5 +1,5 @@
-import { BUILDING_CATALOG, CELL_SIZE, GRID_DEPTH, GRID_WIDTH } from './catalog';
-import { BuildingInstance, FluidType, PipeEdge, PipePoint, PortDef } from './types';
+import { BUILDING_CATALOG, CELL_SIZE, FLUID_META, GRID_DEPTH, GRID_WIDTH } from './catalog';
+import { BuildingInstance, FluidType, PipeEdge, PipePoint, PortDef, TechId } from './types';
 import { getRotatedSize, gridToWorldX, gridToWorldZ } from './worldGen';
 
 export interface WorldPortInfo {
@@ -13,6 +13,15 @@ export interface WorldPortInfo {
   worldZ: number;
   worldExitX: number;
   worldExitZ: number;
+}
+
+export interface PipeMetrics {
+  lengthCells: number;
+  buildCost: number;
+  hasBridge: boolean;
+  pressureEfficiency: number;
+  capacity: number;
+  effectiveCapacity: number;
 }
 
 const SIDE_ORDER: Array<'N' | 'E' | 'S' | 'W'> = ['N', 'E', 'S', 'W'];
@@ -101,13 +110,20 @@ export function resolveConnectionFluid(
 ): FluidType | null {
   if (fromPort.direction !== 'out' || toPort.direction !== 'in') return null;
 
-  const outFluid: FluidType | undefined = fromPort.produces ?? fromBuilding.assignedFluid;
-  const targetAccepted = toBuilding.assignedFluid
-    ? toPort.accepts.filter((f) => f === toBuilding.assignedFluid)
-    : toPort.accepts;
+  const fromEntry = BUILDING_CATALOG[fromBuilding.kind];
+  const toEntry = BUILDING_CATALOG[toBuilding.kind];
+
+  const outFluid: FluidType | undefined =
+    fromPort.produces ?? (fromEntry.singleFluidLock ? fromBuilding.assignedFluid : undefined);
+
+  // Only single-fluid buildings (storage_tank / booster_pump) lock their input to assignedFluid.
+  // Multi-compartment facilities (loading_bay / export_terminal) accept any listed refined fuel!
+  const targetAccepted =
+    toEntry.singleFluidLock && toBuilding.assignedFluid
+      ? toPort.accepts.filter((f) => f === toBuilding.assignedFluid)
+      : toPort.accepts;
 
   if (!outFluid) {
-    // Allow unprimed generic source (storage tank / booster) if target has a single unique fluid
     if (targetAccepted.length === 1 && fromPort.accepts.includes(targetAccepted[0])) {
       return targetAccepted[0];
     }
@@ -120,6 +136,85 @@ export function resolveConnectionFluid(
   return outFluid;
 }
 
+/**
+ * Computes realistic hydraulic metrics & build cost for any routed pipeline:
+ * - Build cost scales with grid length (+ offshore premium + bridge surcharge)
+ * - Pipelines > 10 cells lose throughput to friction & viscosity unless paired with a Booster Pump!
+ */
+export function computePipeMetrics(
+  path: PipePoint[],
+  fluid: FluidType,
+  fromB: BuildingInstance,
+  toB: BuildingInstance,
+  unlockedTechs: TechId[] = []
+): PipeMetrics {
+  let worldLen = 0;
+  let offshoreLen = 0;
+  let hasBridge = false;
+
+  for (let i = 0; i < path.length; i++) {
+    if (path[i].y > 1.05) hasBridge = true;
+    if (i + 1 < path.length) {
+      const a = path[i];
+      const b = path[i + 1];
+      const segLen = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+      worldLen += segLen;
+      if ((a.x + b.x) * 0.5 > 21.5) {
+        offshoreLen += segLen;
+      }
+    }
+  }
+
+  const lengthCells = Math.max(1, Math.round(worldLen / CELL_SIZE));
+  const offshoreCells = Math.min(lengthCells, Math.round(offshoreLen / CELL_SIZE));
+  const landCells = Math.max(0, lengthCells - offshoreCells);
+
+  const hasModular = unlockedTechs.includes('modular_piping');
+  const hasLowFriction = unlockedTechs.includes('low_friction_coating');
+
+  const rawCost = landCells * 25 + offshoreCells * 45 + (hasBridge && !hasModular ? 40 : 0);
+  const buildCost = Math.max(20, Math.round(rawCost * (hasModular ? 0.65 : 1.0)));
+
+  const booster =
+    fromB.kind === 'booster_pump'
+      ? fromB
+      : toB.kind === 'booster_pump'
+        ? toB
+        : null;
+
+  if (booster) {
+    let cap = 28;
+    if (booster.level === 2) {
+      cap = booster.specId === 'booster_turbo' ? 40 : 34;
+    }
+    return {
+      lengthCells,
+      buildCost,
+      hasBridge,
+      pressureEfficiency: 1.0,
+      capacity: cap,
+      effectiveCapacity: cap,
+    };
+  }
+
+  const losslessRun = hasLowFriction ? 15 : 10;
+  const excess = Math.max(0, lengthCells - losslessRun);
+  const viscosity = FLUID_META[fluid].viscosity;
+  const dropPerCell = 0.032 * viscosity * (hasLowFriction ? 0.5 : 1.0);
+  const pressureEfficiency = Number(Math.max(0.45, 1.0 - excess * dropPerCell).toFixed(2));
+  const baseCap = 16;
+  const effectiveCapacity = Number((baseCap * pressureEfficiency).toFixed(1));
+
+  return {
+    lengthCells,
+    buildCost,
+    hasBridge,
+    pressureEfficiency,
+    capacity: baseCap,
+    effectiveCapacity,
+  };
+}
+
 export interface PortCompatibilityResult {
   compatible: boolean;
   fluid: FluidType | null;
@@ -129,10 +224,6 @@ export interface PortCompatibilityResult {
   toPortId: string;
 }
 
-/**
- * Checks whether any two ports (in either OUT->IN or IN->OUT click order)
- * can be connected via a smart pipeline, and returns the canonical OUT->IN orientation & fluid.
- */
 export function checkPortCompatibility(
   buildings: BuildingInstance[],
   pipes: PipeEdge[],
@@ -178,10 +269,6 @@ export function checkPortCompatibility(
   };
 }
 
-/**
- * Returns a map of `${buildingId}:${portId}` -> FluidType for every port
- * on the map that can validly connect with the selected origin port.
- */
 export function getCompatibleTargets(
   buildings: BuildingInstance[],
   pipes: PipeEdge[],
@@ -209,7 +296,6 @@ export function getCompatibleTargets(
   return result;
 }
 
-/** Computes world port exit positions for an unplaced build ghost preview */
 export function getPreviewPortPositions(
   kind: BuildingInstance['kind'],
   gx: number,
@@ -252,13 +338,11 @@ const INF_COST = 1e9;
 const DIR_DX = [1, -1, 0, 0];
 const DIR_DZ = [0, 0, 1, -1];
 
-// Reusable module-level buffers to avoid per-call heap allocations in routePipePath
 const _blocked = new Uint8Array(GRID_CELLS);
 const _occupied = new Uint8Array(GRID_CELLS);
 const _bestG = new Float32Array(TOTAL_STATES);
 const _parentState = new Int32Array(TOTAL_STATES);
 
-/** Simplifies collinear interior points while preserving port stubs and bridge transitions */
 function simplifyCollinearPoints(pts: PipePoint[]): PipePoint[] {
   if (pts.length <= 4) return pts;
   const out: PipePoint[] = [pts[0], pts[1]];
@@ -305,7 +389,6 @@ export function routePipePath(
   _blocked.fill(0);
   _occupied.fill(0);
 
-  // Build blocked grid mask from all buildings
   for (let i = 0; i < buildings.length; i++) {
     const b = buildings[i];
     const size = getRotatedSize(b.kind, b.rotation);
@@ -319,7 +402,6 @@ export function routePipePath(
     }
   }
 
-  // Rasterize existing pipe segments across grid cells so simplified paths still detect crossings accurately
   for (let pIdx = 0; pIdx < existingPipes.length; pIdx++) {
     const path = existingPipes[pIdx].path;
     for (let i = 0; i < path.length; i++) {
@@ -363,7 +445,6 @@ export function routePipePath(
     _bestG.fill(INF_COST);
     _parentState.fill(-1);
 
-    // Inline binary min-heap keyed by f-score
     const heapF: number[] = [];
     const heapS: number[] = [];
 
@@ -412,7 +493,6 @@ export function routePipePath(
       return top;
     };
 
-    // Seed neighbors from start cell (parent = -2 marks start sentinel)
     for (let d = 0; d < 4; d++) {
       const nx = startGx + DIR_DX[d];
       const nz = startGz + DIR_DZ[d];
@@ -438,7 +518,6 @@ export function routePipePath(
       const gx = currCell % GRID_WIDTH;
       const gz = (currCell / GRID_WIDTH) | 0;
 
-      // Skip stale heap entries superseded by a cheaper route to the same (cell, dir)
       if (poppedF > currG + Math.abs(goalGx - gx) + Math.abs(goalGz - gz) + 1e-4) {
         continue;
       }
@@ -476,7 +555,6 @@ export function routePipePath(
       gridCells.push({ gx: startGx, gz: startGz });
       gridCells.reverse();
     } else {
-      // Fallback L-shape if heavily boxed in
       let cx = startGx;
       let cz = startGz;
       gridCells.push({ gx: cx, gz: cz });
@@ -491,7 +569,6 @@ export function routePipePath(
     }
   }
 
-  // Convert grid path to 3D world polyline with port stubs and automatic crossing bridge elevation
   const points: PipePoint[] = [
     { x: fromInfo.worldX, y: PIPE_BASE_Y, z: fromInfo.worldZ },
     { x: fromInfo.worldExitX, y: PIPE_BASE_Y, z: fromInfo.worldExitZ },
@@ -519,7 +596,6 @@ export function routePipePath(
   points.push({ x: toInfo.worldExitX, y: PIPE_BASE_Y, z: toInfo.worldExitZ });
   points.push({ x: toInfo.worldX, y: PIPE_BASE_Y, z: toInfo.worldZ });
 
-  // Deduplicate adjacent identical points
   const deduped: PipePoint[] = [];
   for (const pt of points) {
     const last = deduped[deduped.length - 1];
@@ -530,4 +606,3 @@ export function routePipePath(
 
   return simplifyCollinearPoints(deduped);
 }
-

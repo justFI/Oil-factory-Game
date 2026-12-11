@@ -510,3 +510,140 @@ export function createGasStationVisual(
     dispose: () => {},
   };
 }
+
+export function createExportTerminalVisual(
+  cutaway: boolean,
+  building?: BuildingInstance,
+  isGhost = false
+): FacilityVisual {
+  const group = new THREE.Group();
+  const shadow = !isGhost;
+
+  // 4 Seabed Concrete/Steel Piling Legs Anchoring the Marine Jetty (-3.2 to +1.0)
+  for (const [px, pz] of [
+    [-2.0, -2.0],
+    [-2.0, 2.0],
+    [-0.4, -2.0],
+    [-0.4, 2.0],
+  ]) {
+    addMesh(group, cylGeo(0.24, 0.3, 4.4, 10), MAT_DARK_STEEL, {
+      pos: [px, -1.0, pz],
+      castShadow: shadow,
+    });
+  }
+
+  // Jetty Operations Platform Deck (West side where pipelines arrive)
+  addMesh(group, boxGeo(2.4, 0.34, 5.2), MAT_CONCRETE_PAD, {
+    pos: [-1.25, 1.15, 0],
+    castShadow: shadow,
+    receiveShadow: true,
+  });
+  addMesh(group, boxGeo(2.46, 0.08, 0.08), MAT_SAFETY_YELLOW, { pos: [-1.25, 1.55, 2.55] });
+  addMesh(group, boxGeo(2.46, 0.08, 0.08), MAT_SAFETY_YELLOW, { pos: [-1.25, 1.55, -2.55] });
+
+  // Control House & Marine Manifold
+  addMesh(group, boxGeo(1.15, 1.25, 1.45), MAT_WHITE_PANEL, {
+    pos: [-1.45, 1.92, -1.55],
+    castShadow: shadow,
+  });
+  addMesh(group, boxGeo(1.22, 0.22, 1.52), MAT_BLUE_BRAND, { pos: [-1.45, 2.58, -1.55] });
+  addMesh(group, boxGeo(0.03, 0.36, 0.95), MAT_GLASS_WINDOW, { pos: [-0.86, 2.05, -1.55] });
+
+  // Articulated Red Marine Loading Arms reaching toward moored tanker
+  for (const az of [-0.55, 0.75]) {
+    const arm = new THREE.Group();
+    arm.position.set(-0.35, 1.35, az);
+    group.add(arm);
+    addMesh(arm, cylGeo(0.11, 0.14, 1.55, 10), MAT_SAFETY_RED, { pos: [0, 0.78, 0], castShadow: shadow });
+    addMesh(arm, cylGeo(0.08, 0.08, 1.55, 10), MAT_CHROME, {
+      pos: [0.68, 1.48, 0],
+      rot: [0, 0, Math.PI / 2],
+    });
+    addMesh(arm, cylGeo(0.07, 0.07, 0.95, 10), MAT_SAFETY_YELLOW, { pos: [1.38, 1.02, 0] });
+  }
+
+  // Moored Coastal Oil Tanker Ship (animated gentle bob & sail-out pulse!)
+  const shipGroup = new THREE.Group();
+  shipGroup.position.set(1.38, -0.02, 0.15);
+  group.add(shipGroup);
+
+  // Lower Red Anti-Fouling Hull + Dark Upper Hull
+  addMesh(shipGroup, boxGeo(1.78, 0.55, 4.9), MAT_SAFETY_RED, {
+    pos: [0, 0.05, 0],
+    castShadow: shadow,
+  });
+  addMesh(shipGroup, boxGeo(1.86, 0.52, 4.95), MAT_DARK_STEEL, {
+    pos: [0, 0.52, 0],
+    castShadow: shadow,
+  });
+  // Tapered Bow Nose
+  addMesh(shipGroup, coneGeo(1.02, 1.25, 4), MAT_DARK_STEEL, {
+    pos: [0, 0.44, 2.95],
+    rot: [Math.PI / 2, Math.PI / 4, 0],
+  });
+
+  // Stern Superstructure Bridge
+  addMesh(shipGroup, boxGeo(1.55, 1.35, 1.18), MAT_WHITE_PANEL, {
+    pos: [0, 1.32, -1.78],
+    castShadow: shadow,
+  });
+  addMesh(shipGroup, boxGeo(1.66, 0.28, 0.95), MAT_BLUE_BRAND, { pos: [0, 2.02, -1.75] });
+  addMesh(shipGroup, boxGeo(1.38, 0.28, 0.04), MAT_GLASS_WINDOW, { pos: [0, 1.68, -1.18] });
+  // Exhaust Funnel
+  addMesh(shipGroup, cylGeo(0.22, 0.28, 0.85, 10), MAT_SAFETY_RED, { pos: [0, 2.38, -2.02] });
+  addMesh(shipGroup, cylGeo(0.23, 0.24, 0.16, 10), MAT_CHARCOAL, { pos: [0, 2.75, -2.02] });
+
+  // Solid Deck vs Cutaway Cargo Hold with Glowing Orange Rim + Live Fluid Level!
+  const cargoSolid = addMesh(shipGroup, boxGeo(1.65, 0.12, 3.15), MAT_STEEL, {
+    pos: [0, 0.82, 0.45],
+  });
+  const cargoCutGroup = new THREE.Group();
+  shipGroup.add(cargoCutGroup);
+  addMesh(cargoCutGroup, boxGeo(1.68, 0.07, 0.07), MAT_CUTAWAY_RIM, { pos: [0, 0.84, 2.02] });
+  addMesh(cargoCutGroup, boxGeo(1.68, 0.07, 0.07), MAT_CUTAWAY_RIM, { pos: [0, 0.84, -1.1] });
+  addMesh(cargoCutGroup, boxGeo(0.07, 0.07, 3.15), MAT_CUTAWAY_RIM, { pos: [0.84, 0.84, 0.46] });
+  addMesh(cargoCutGroup, boxGeo(0.07, 0.07, 3.15), MAT_CUTAWAY_RIM, { pos: [-0.84, 0.84, 0.46] });
+
+  const cargoLiquid = addMesh(
+    cargoCutGroup,
+    boxGeo(1.48, 1.0, 2.9),
+    getFluidMaterial('premium_gasoline', true),
+    { pos: [0, 0.45, 0.46] }
+  );
+
+  const applyFluidState = (b?: BuildingInstance) => {
+    const fill = b ? getPrimaryFillRatio(b) : { fluid: undefined, ratio: 0.65 };
+    const fluidKey = fill.fluid ?? 'premium_gasoline';
+    const ratio = Math.max(0.12, Math.min(0.95, fill.ratio));
+    cargoLiquid.material = getFluidMaterial(fluidKey, true);
+    cargoLiquid.scale.y = ratio * 0.72;
+    cargoLiquid.position.y = 0.14 + (ratio * 0.72) * 0.5;
+  };
+
+  const syncVisual = (isCutaway: boolean, b?: BuildingInstance) => {
+    cargoSolid.visible = !isCutaway;
+    cargoCutGroup.visible = isCutaway;
+    if (!isGhost) applyFluidState(b);
+  };
+  syncVisual(cutaway, building);
+
+  return {
+    group,
+    syncVisual,
+    update: isGhost
+      ? undefined
+      : (elapsed, _delta, b) => {
+          const p = b.exportShipProgress ?? 0;
+          // Gentle wave heave when moored, smooth sail-out & return loop when shipping!
+          const sailZ = p > 0 ? Math.sin(p * Math.PI) * 5.8 : 0;
+          shipGroup.position.z = 0.15 + sailZ;
+          shipGroup.position.y = -0.02 + Math.sin(elapsed * 1.9 + b.gx) * 0.06;
+          shipGroup.rotation.z = Math.sin(elapsed * 1.35) * 0.025;
+          if (cargoCutGroup.visible) {
+            applyFluidState(b);
+          }
+        },
+    dispose: () => {},
+  };
+}
+

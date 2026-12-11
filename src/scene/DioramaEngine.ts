@@ -9,6 +9,8 @@ import { PipelineManager } from './PipelineManager';
 import { createDioramaEnvMap } from './ProceduralTextures';
 import { TerrainManager } from './TerrainManager';
 import { TrafficManager } from './TrafficManager';
+import { ParticleManager } from './ParticleManager';
+import { CameraTraumaController, easeOutCubic } from './MathAndFeel';
 import { NOOP_RAYCAST } from './models/MeshHelpers';
 
 const DEFAULT_CAM_POS = new THREE.Vector3(-2, 19.5, 50);
@@ -48,9 +50,13 @@ export class DioramaEngine {
   private readonly buildings: BuildingsAndPortsManager;
   private readonly pipelines: PipelineManager;
   private readonly traffic: TrafficManager;
+  private readonly particles: ParticleManager;
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
+  private readonly frustum = new THREE.Frustum();
+  private readonly projScreenMatrix = new THREE.Matrix4();
+  private readonly traumaCtrl = new CameraTraumaController();
   private readonly resizeObserver: ResizeObserver;
   private readonly unsubscribeStore: () => void;
 
@@ -63,7 +69,16 @@ export class DioramaEngine {
   private elapsedSec = 0;
   private simAccumSec = 0;
   private saveAccumSec = 0;
-  private animGoal: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
+  private perfAccumSec = 0;
+  private perfFrameCount = 0;
+  private camTween: {
+    startPos: THREE.Vector3;
+    startTarget: THREE.Vector3;
+    endPos: THREE.Vector3;
+    endTarget: THREE.Vector3;
+    elapsed: number;
+    duration: number;
+  } | null = null;
 
   private hoverCell: { gx: number; gz: number } | null = null;
   private pointerDownPos: { x: number; y: number } | null = null;
@@ -198,7 +213,14 @@ export class DioramaEngine {
     this.buildings = new BuildingsAndPortsManager(overlayRoot);
     this.pipelines = new PipelineManager();
     this.traffic = new TrafficManager();
-    this.scene.add(this.terrain.root, this.buildings.root, this.pipelines.root, this.traffic.root);
+    this.particles = new ParticleManager();
+    this.scene.add(
+      this.terrain.root,
+      this.buildings.root,
+      this.pipelines.root,
+      this.traffic.root,
+      this.particles.root
+    );
 
     // 5. Initial State Sync & Reactive Zustand Subscription (Zero React re-renders!)
     this.fullSyncFromStore();
@@ -206,11 +228,12 @@ export class DioramaEngine {
       this.onStoreChange(state, prev);
     });
 
-    // 6. DOM Pointer & Resize Listeners
+    // 6. DOM Pointer, ContextMenu & Resize Listeners
     canvas.addEventListener('pointermove', this.handlePointerMove);
     canvas.addEventListener('pointerdown', this.handlePointerDown);
     canvas.addEventListener('pointerup', this.handlePointerUp);
     canvas.addEventListener('pointerleave', this.handlePointerLeave);
+    canvas.addEventListener('contextmenu', this.handleContextMenu);
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
@@ -225,7 +248,7 @@ export class DioramaEngine {
     updateStrataClipZ(s.strataSliceZ);
     this.terrain.setCutaway(s.cutawayEnabled);
     this.terrain.syncReservoirs(s.sim.reservoirs, s.cutawayEnabled);
-    this.buildings.syncBuildings(s.sim.buildings, s.cutawayEnabled);
+    this.buildings.syncBuildings(s.sim.buildings, s.cutawayEnabled, false);
     this.pipelines.syncPipes(s.sim.pipes, s.cutawayEnabled);
     this.traffic.setCutaway(s.cutawayEnabled);
     this.buildings.syncInteractionState(
@@ -258,9 +281,25 @@ export class DioramaEngine {
       this.applyCameraRequest(state.cameraRequest);
     }
 
+    if (state.lastVisualEvent && state.lastVisualEvent !== prev.lastVisualEvent) {
+      const ev = state.lastVisualEvent;
+      if (ev.type === 'build' || ev.type === 'upgrade') {
+        this.particles.emitBuildDust(ev.wx, ev.wz, ev.radius);
+      } else if (ev.type === 'survey') {
+        this.particles.emitSeismicBurst(ev.wx, ev.wz);
+      }
+      if (state.screenShakeEnabled && ev.trauma > 0) {
+        this.traumaCtrl.addTrauma(ev.trauma);
+      }
+    }
+
+    if (!state.screenShakeEnabled && prev.screenShakeEnabled) {
+      this.traumaCtrl.clear();
+    }
+
     const cutawayChanged = state.cutawayEnabled !== prev.cutawayEnabled;
-    const structureChanged =
-      state.structureVersion !== prev.structureVersion || state.sim !== prev.sim;
+    const simSwitched = state.sim !== prev.sim;
+    const structureChanged = state.structureVersion !== prev.structureVersion || simSwitched;
 
     if (cutawayChanged) {
       this.terrain.setCutaway(state.cutawayEnabled);
@@ -269,7 +308,8 @@ export class DioramaEngine {
 
     if (structureChanged || cutawayChanged) {
       this.terrain.syncReservoirs(state.sim.reservoirs, state.cutawayEnabled);
-      this.buildings.syncBuildings(state.sim.buildings, state.cutawayEnabled);
+      // Do not squash-bounce pre-built showcase/loaded facilities on mode switch
+      this.buildings.syncBuildings(state.sim.buildings, state.cutawayEnabled, !simSwitched);
       this.pipelines.syncPipes(state.sim.pipes, state.cutawayEnabled);
     }
 
@@ -317,16 +357,23 @@ export class DioramaEngine {
   }
 
   private applyCameraRequest(req: CameraTargetRequest): void {
-    if (req.x === 0 && req.y === 0 && req.z === 0) {
-      this.animGoal = {
-        pos: DEFAULT_CAM_POS.clone(),
-        target: DEFAULT_TARGET.clone(),
-      };
-    } else {
-      const target = new THREE.Vector3(req.x, req.y + 1.5, req.z);
-      const pos = new THREE.Vector3(req.x - 5, req.y + 14, req.z + 18);
-      this.animGoal = { pos, target };
-    }
+    const endTarget =
+      req.x === 0 && req.y === 0 && req.z === 0
+        ? DEFAULT_TARGET.clone()
+        : new THREE.Vector3(req.x, req.y + 1.5, req.z);
+    const endPos =
+      req.x === 0 && req.y === 0 && req.z === 0
+        ? DEFAULT_CAM_POS.clone()
+        : new THREE.Vector3(req.x - 5, req.y + 14, req.z + 18);
+
+    this.camTween = {
+      startPos: this.camera.position.clone(),
+      startTarget: this.controls.target.clone(),
+      endPos,
+      endTarget,
+      elapsed: 0,
+      duration: 0.55,
+    };
   }
 
   private refreshHoverVisuals(): void {
@@ -426,8 +473,16 @@ export class DioramaEngine {
     if (e.button === 0) {
       this.pointerDownPos = { x: e.clientX, y: e.clientY };
     }
-    // Cancel camera lerp animation if user manually grabs OrbitControls
-    this.animGoal = null;
+    // Cancel camera tween if user manually grabs OrbitControls
+    this.camTween = null;
+  };
+
+  private handleContextMenu = (e: MouseEvent): void => {
+    const state = useGameStore.getState();
+    if (state.activeTool !== 'select') {
+      e.preventDefault();
+      state.cancelActiveTool();
+    }
   };
 
   private handlePointerUp = (e: PointerEvent): void => {
@@ -541,19 +596,24 @@ export class DioramaEngine {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.loop);
 
+    const frameStartMs = performance.now();
     const rawDelta = Math.max(0, (nowMs - this.lastTimeMs) / 1000);
     this.lastTimeMs = nowMs;
-    const dt = Math.min(rawDelta, 0.1);
+    // #15 Delta time + #30 Fixed timestep spiral-of-death clamp
+    const dt = Math.min(rawDelta, 0.05);
+    const accumDt = Math.min(rawDelta, 0.25);
     this.elapsedSec += dt;
 
     const store = useGameStore.getState();
 
-    // Fixed-step simulation driver (0.1s ticks)
-    this.simAccumSec += dt;
-    if (this.simAccumSec >= 0.1) {
+    // 1. Fixed-timestep simulation while accumulator (#30)
+    const simStartMs = performance.now();
+    this.simAccumSec += accumDt;
+    while (this.simAccumSec >= 0.1) {
       store.advanceTick(0.1);
       this.simAccumSec -= 0.1;
     }
+    const simMs = performance.now() - simStartMs;
 
     // Periodic autosave (every 15s)
     this.saveAccumSec += dt;
@@ -562,30 +622,99 @@ export class DioramaEngine {
       this.saveAccumSec = 0;
     }
 
-    // Smooth camera focus/reset animation
-    if (this.animGoal) {
-      this.camera.position.lerp(this.animGoal.pos, 0.12);
-      this.controls.target.lerp(this.animGoal.target, 0.12);
-      if (this.camera.position.distanceTo(this.animGoal.pos) < 0.25) {
-        this.animGoal = null;
+    // 2. Smooth easeOutCubic camera focus/reset animation (#17)
+    const animStartMs = performance.now();
+    if (this.camTween) {
+      this.camTween.elapsed += dt;
+      const t = Math.min(1, this.camTween.elapsed / this.camTween.duration);
+      const k = easeOutCubic(t);
+      this.camera.position.lerpVectors(this.camTween.startPos, this.camTween.endPos, k);
+      this.controls.target.lerpVectors(this.camTween.startTarget, this.camTween.endTarget, k);
+      if (t >= 1) {
+        this.camTween = null;
       }
     }
     this.controls.update();
 
+    // 3. Build camera frustum for off-screen culling (#04)
+    this.camera.updateMatrixWorld();
+    this.projScreenMatrix.multiplyMatrices(
+      this.camera.projectionMatrix,
+      this.camera.matrixWorldInverse
+    );
+    this.frustum.setFromProjectionMatrix(this.projScreenMatrix);
+
     // Drifting diorama clouds
     this.cloudGroup.position.x = Math.sin(this.elapsedSec * 0.025) * 7.5;
 
-    // 60fps imperative subsystem animations
+    // 4. Imperative 60fps subsystem updates
     const sim = store.sim;
     this.terrain.update(this.elapsedSec, sim);
-    this.buildings.update(this.elapsedSec, dt, sim);
+    const { culledCount } = this.buildings.update(
+      this.elapsedSec,
+      dt,
+      sim,
+      this.frustum,
+      this.camera.position
+    );
     this.pipelines.update(this.elapsedSec, sim.pipes);
     this.traffic.update(dt, sim, store.cutawayEnabled);
+    this.particles.update(dt * Math.max(1, store.speed * 0.5), sim);
+    const animMs = performance.now() - animStartMs;
+
+    // 5. Render with transient Trauma^2 micro-shake (#18)
+    const renderStartMs = performance.now();
+    const shake = store.screenShakeEnabled
+      ? this.traumaCtrl.step(dt, this.elapsedSec)
+      : { ox: 0, oy: 0, oz: 0, roll: 0 };
+    const hasShake = shake.ox !== 0 || shake.oy !== 0 || shake.roll !== 0;
+
+    if (hasShake) {
+      this.camera.position.x += shake.ox;
+      this.camera.position.y += shake.oy;
+      this.camera.position.z += shake.oz;
+      this.camera.rotation.z += shake.roll;
+    }
 
     this.renderer.render(this.scene, this.camera);
 
-    // Project pooled floating port labels directly over rendered frame
+    if (hasShake) {
+      this.camera.position.x -= shake.ox;
+      this.camera.position.y -= shake.oy;
+      this.camera.position.z -= shake.oz;
+      this.camera.rotation.z -= shake.roll;
+    }
+
+    // Project pooled floating port labels & rising world popups directly over rendered frame
     this.buildings.projectLabels(this.camera, this.viewportW, this.viewportH);
+    this.buildings.projectWorldPopups(this.camera, this.viewportW, this.viewportH, sim);
+    const renderMs = performance.now() - renderStartMs;
+
+    // 6. Frame Budget Profiler (#34) — reports at 4Hz ONLY when F3 overlay is open
+    if (store.perfHudOpen) {
+      this.perfAccumSec += rawDelta;
+      this.perfFrameCount++;
+      if (this.perfAccumSec >= 0.25) {
+        const fps = Math.round(this.perfFrameCount / Math.max(0.001, this.perfAccumSec));
+        const totalMs = performance.now() - frameStartMs;
+        store.setPerfMetrics({
+          fps,
+          simMs: Number(simMs.toFixed(2)),
+          animMs: Number(animMs.toFixed(2)),
+          renderMs: Number(renderMs.toFixed(2)),
+          totalMs: Number(totalMs.toFixed(2)),
+          drawCalls: this.renderer.info.render.calls,
+          triangles: this.renderer.info.render.triangles,
+          particlesActive: this.particles.activeCount,
+          culledBuildings: culledCount,
+        });
+        this.perfAccumSec = 0;
+        this.perfFrameCount = 0;
+      }
+    } else {
+      this.perfAccumSec = 0;
+      this.perfFrameCount = 0;
+    }
   };
 
   public dispose(): void {
@@ -599,12 +728,14 @@ export class DioramaEngine {
     canvas.removeEventListener('pointerdown', this.handlePointerDown);
     canvas.removeEventListener('pointerup', this.handlePointerUp);
     canvas.removeEventListener('pointerleave', this.handlePointerLeave);
+    canvas.removeEventListener('contextmenu', this.handleContextMenu);
     canvas.style.cursor = 'auto';
 
     this.terrain.dispose();
     this.buildings.dispose();
     this.pipelines.dispose();
     this.traffic.dispose();
+    this.particles.dispose();
 
     this.cloudMesh.dispose();
     this.cloudGeo.dispose();

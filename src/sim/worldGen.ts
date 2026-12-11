@@ -1,5 +1,23 @@
-import { BUILDING_CATALOG, CELL_SIZE, GRID_DEPTH, GRID_WIDTH } from './catalog';
-import { BuildingInstance, BuildingKind, Reservoir, ZoneType } from './types';
+import {
+  BUILDING_CATALOG,
+  CELL_SIZE,
+  CRUDE_GRADE_META,
+  GRID_DEPTH,
+  GRID_WIDTH,
+  SCENARIO_CATALOG,
+} from './catalog';
+import { BuildingInstance, BuildingKind, Reservoir, ScenarioId, ZoneType } from './types';
+
+export function createSeededRng(seed: number): () => number {
+  let a = (seed >>> 0) || 1;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 export function getZoneAt(gx: number): ZoneType {
   if (gx < 14) return 'oilfield';
@@ -21,23 +39,30 @@ export function createZoneGrid(): ZoneType[][] {
   return zones;
 }
 
-export function createInitialReservoirs(discoverAll = false): Reservoir[] {
+/** Deterministic showcase reservoir layout matched to the prebuilt Exploded Works demo */
+export function createShowcaseReservoirs(): Reservoir[] {
   return [
     {
       id: 'res_conv_front',
       kind: 'conventional',
+      grade: 'medium',
+      sulfur: 0.45,
+      decayRate: 1.0,
       gx: 5,
       gz: 17,
       radius: 3.1,
       depth: -3.4,
-      capacity: 14000,
-      remaining: 14000,
+      capacity: 15000,
+      remaining: 15000,
       pressure: 0.94,
-      discovered: true, // Visible near the front cutaway wall from the start
+      discovered: true,
     },
     {
       id: 'res_conv_mid',
       kind: 'conventional',
+      grade: 'medium',
+      sulfur: 0.48,
+      decayRate: 1.0,
       gx: 8,
       gz: 10,
       radius: 3.4,
@@ -45,11 +70,14 @@ export function createInitialReservoirs(discoverAll = false): Reservoir[] {
       capacity: 18000,
       remaining: 18000,
       pressure: 0.96,
-      discovered: discoverAll,
+      discovered: true,
     },
     {
       id: 'res_conv_north',
       kind: 'conventional',
+      grade: 'medium',
+      sulfur: 0.44,
+      decayRate: 1.0,
       gx: 4,
       gz: 5,
       radius: 3.0,
@@ -57,35 +85,44 @@ export function createInitialReservoirs(discoverAll = false): Reservoir[] {
       capacity: 15000,
       remaining: 15000,
       pressure: 0.92,
-      discovered: discoverAll,
+      discovered: true,
     },
     {
       id: 'res_shale_south',
       kind: 'shale',
+      grade: 'light',
+      sulfur: 0.16,
+      decayRate: 1.8,
       gx: 10,
       gz: 15,
       radius: 3.8,
       depth: -7.2,
-      capacity: 32000,
-      remaining: 32000,
+      capacity: 30000,
+      remaining: 30000,
       pressure: 0.98,
-      discovered: discoverAll,
+      discovered: true,
     },
     {
       id: 'res_shale_north',
       kind: 'shale',
+      grade: 'light',
+      sulfur: 0.14,
+      decayRate: 1.85,
       gx: 10,
       gz: 5,
       radius: 3.8,
       depth: -7.4,
-      capacity: 34000,
-      remaining: 34000,
+      capacity: 32000,
+      remaining: 32000,
       pressure: 0.98,
-      discovered: discoverAll,
+      discovered: true,
     },
     {
       id: 'res_offshore_south',
       kind: 'offshore',
+      grade: 'heavy',
+      sulfur: 0.86,
+      decayRate: 0.48,
       gx: 32,
       gz: 15,
       radius: 3.6,
@@ -93,11 +130,14 @@ export function createInitialReservoirs(discoverAll = false): Reservoir[] {
       capacity: 52000,
       remaining: 52000,
       pressure: 1.0,
-      discovered: discoverAll,
+      discovered: true,
     },
     {
       id: 'res_offshore_north',
       kind: 'offshore',
+      grade: 'heavy',
+      sulfur: 0.88,
+      decayRate: 0.45,
       gx: 32,
       gz: 6,
       radius: 3.5,
@@ -105,9 +145,131 @@ export function createInitialReservoirs(discoverAll = false): Reservoir[] {
       capacity: 48000,
       remaining: 48000,
       pressure: 1.0,
-      discovered: discoverAll,
+      discovered: true,
     },
   ];
+}
+
+/** Seeded procedural geology tailored to each campaign scenario */
+export function createReservoirsForScenario(
+  scenarioId: ScenarioId,
+  seed: number,
+  discoverAll = false
+): Reservoir[] {
+  const scenario = SCENARIO_CATALOG[scenarioId];
+  const prof = scenario.reservoirProfile;
+  const rng = createSeededRng(seed);
+  const reservoirs: Reservoir[] = [];
+
+  const clampSulfur = (val: number) => Math.max(0.1, Math.min(0.98, Number(val.toFixed(2))));
+
+  const pickSpot = (
+    minX: number,
+    maxX: number,
+    minZ: number,
+    maxZ: number,
+    minDist: number,
+    fallback: { gx: number; gz: number }
+  ): { gx: number; gz: number } => {
+    for (let attempt = 0; attempt < 48; attempt++) {
+      const gx = minX + Math.floor(rng() * (maxX - minX + 1));
+      const gz = minZ + Math.floor(rng() * (maxZ - minZ + 1));
+      const ok = reservoirs.every((r) => Math.hypot(r.gx - gx, r.gz - gz) >= minDist);
+      if (ok) return { gx, gz };
+    }
+    return fallback;
+  };
+
+  // 1. Conventional onshore reservoirs (first one always near front cutaway wall & discovered!)
+  for (let i = 0; i < prof.conventional; i++) {
+    const isStarter = i === 0;
+    const spot = isStarter
+      ? {
+          gx: scenarioId === 'texas_pioneer' && seed === scenario.defaultSeed ? 5 : 3 + Math.floor(rng() * 5),
+          gz: scenarioId === 'texas_pioneer' && seed === scenario.defaultSeed ? 17 : 16 + Math.floor(rng() * 3),
+        }
+      : pickSpot(2, 11, 3, 18, 5.2, { gx: 4 + (i * 3) % 7, gz: 5 + (i * 5) % 12 });
+
+    const cap = Math.round(13500 + rng() * 6500);
+    const meta = CRUDE_GRADE_META.medium;
+    reservoirs.push({
+      id: isStarter ? 'res_conv_front' : `res_conv_${i + 1}`,
+      kind: 'conventional',
+      grade: 'medium',
+      sulfur: clampSulfur(meta.defaultSulfur + prof.heavySulfurBias + (rng() - 0.5) * 0.12),
+      decayRate: Number((meta.defaultDecay * (0.9 + rng() * 0.2)).toFixed(2)),
+      gx: spot.gx,
+      gz: spot.gz,
+      radius: Number((3.0 + rng() * 0.55).toFixed(2)),
+      depth: Number((-3.3 - rng() * 0.5).toFixed(2)),
+      capacity: cap,
+      remaining: cap,
+      pressure: Number((0.9 + rng() * 0.08).toFixed(2)),
+      discovered: discoverAll || isStarter,
+    });
+  }
+
+  // 2. Deep shale light sweet reservoirs
+  for (let i = 0; i < prof.shale; i++) {
+    const spot = pickSpot(3, 11, 3, 18, 4.6, { gx: 9, gz: 4 + i * 5 });
+    const cap = Math.round((25000 + rng() * 11000) * prof.shaleRichness);
+    const meta = CRUDE_GRADE_META.light;
+    const isStarterFallback = reservoirs.length === 0 && i === 0;
+    reservoirs.push({
+      id: `res_shale_${i + 1}`,
+      kind: 'shale',
+      grade: 'light',
+      sulfur: clampSulfur(meta.defaultSulfur + Math.max(0, prof.heavySulfurBias * 0.5) + (rng() - 0.5) * 0.06),
+      decayRate: Number((meta.defaultDecay * (0.9 + rng() * 0.25)).toFixed(2)),
+      gx: spot.gx,
+      gz: spot.gz,
+      radius: Number((3.4 + rng() * 0.55).toFixed(2)),
+      depth: Number((-7.0 - rng() * 0.6).toFixed(2)),
+      capacity: cap,
+      remaining: cap,
+      pressure: Number((0.95 + rng() * 0.05).toFixed(2)),
+      discovered: discoverAll || isStarterFallback || (scenarioId === 'permian_shale' && i === 0),
+    });
+  }
+
+  // 3. Offshore heavy sour reservoirs (leave top/bottom corridor room for Export Terminal!)
+  const offshoreSlots = [
+    { gx: 32, gz: 15 },
+    { gx: 32, gz: 6 },
+    { gx: 33, gz: 11 },
+    { gx: 31, gz: 18 },
+  ];
+  for (let i = 0; i < prof.offshore; i++) {
+    const fallback = offshoreSlots[i % offshoreSlots.length];
+    const spot = pickSpot(31, 33, 4, 18, 4.4, fallback);
+    const cap = Math.round(44000 + rng() * 16000);
+    const meta = CRUDE_GRADE_META.heavy;
+    reservoirs.push({
+      id: `res_offshore_${i + 1}`,
+      kind: 'offshore',
+      grade: 'heavy',
+      sulfur: clampSulfur(meta.defaultSulfur + prof.heavySulfurBias + (rng() - 0.5) * 0.08),
+      decayRate: Number((meta.defaultDecay * (0.9 + rng() * 0.2)).toFixed(2)),
+      gx: spot.gx,
+      gz: spot.gz,
+      radius: Number((3.4 + rng() * 0.45).toFixed(2)),
+      depth: Number((-6.9 - rng() * 0.6).toFixed(2)),
+      capacity: cap,
+      remaining: cap,
+      pressure: 1.0,
+      discovered: discoverAll || (scenarioId === 'north_sea_crisis' && i === 0),
+    });
+  }
+
+  return reservoirs;
+}
+
+export function createInitialReservoirs(discoverAll = false): Reservoir[] {
+  return createReservoirsForScenario(
+    'texas_pioneer',
+    SCENARIO_CATALOG.texas_pioneer.defaultSeed,
+    discoverAll
+  );
 }
 
 export function gridToWorldX(gx: number): number {
@@ -130,7 +292,6 @@ export function getRotatedSize(kind: BuildingKind, rotation: 0 | 1 | 2 | 3): { w
 }
 
 export function isHighwayRoadCell(gx: number, gz: number): boolean {
-  // Highway runs along X=25..26 across all Z, while gas station sits at X=27..30 (actually 26..29)
   return gx >= 24 && gx <= 25 && gz >= 0 && gz < GRID_DEPTH;
 }
 
@@ -197,7 +358,6 @@ export function canPlaceBuilding(
     }
   }
 
-  // Check overlap with existing buildings
   for (const b of buildings) {
     const bSize = getRotatedSize(b.kind, b.rotation);
     const overlapX = gx < b.gx + bSize.w && gx + w > b.gx;
