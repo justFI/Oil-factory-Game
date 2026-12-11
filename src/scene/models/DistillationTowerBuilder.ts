@@ -128,8 +128,11 @@ export function createDistillationTowerVisual(cutaway: boolean, isGhost = false)
     castShadow: shadow,
   });
 
-  const shellThetaStart = Math.PI * 0.68;
-  const shellThetaLen = Math.PI * 1.38;
+  // 120° cutaway opening centered cleanly on local +Z (theta in [-PI/3, +PI/3])
+  const shellThetaStart = Math.PI / 3;
+  const shellThetaLen = (Math.PI * 4) / 3;
+  const rimEdgeX = Math.sin(shellThetaStart) * 1.22;
+  const rimEdgeZ = Math.cos(shellThetaStart) * 1.22;
 
   // Solid shell & rings group vs Cutaway shell & interior group
   const solidOnlyGroup = new THREE.Group();
@@ -160,9 +163,12 @@ export function createDistillationTowerVisual(cutaway: boolean, isGhost = false)
     });
   }
 
-  // Cutaway shell + flanges + catwalks + interior trays
+  // Camera-facing cutaway shell pivot (keeps cutaway open toward viewer at every camera angle!)
+  const cutawayShellPivot = new THREE.Group();
+  cutawayOnlyGroup.add(cutawayShellPivot);
+
   addMesh(
-    cutawayOnlyGroup,
+    cutawayShellPivot,
     cylGeo(1.22, 1.22, 9.1, 28, 1, true, shellThetaStart, shellThetaLen),
     MAT_CUTAWAY_SHELL_DOUBLE,
     {
@@ -171,51 +177,48 @@ export function createDistillationTowerVisual(cutaway: boolean, isGhost = false)
       receiveShadow: true,
     }
   );
+  // Flanges & handrails aligned strictly to the 240° back shell (never crossing the cutaway opening!)
   for (const fy of [1.8, 3.8, 5.8, 7.8]) {
-    addMesh(cutawayOnlyGroup, torusGeo(1.25, 0.045, 8, 28, Math.PI * 1.36), MAT_DARK_STEEL, {
+    addMesh(cutawayShellPivot, torusGeo(1.25, 0.045, 8, 28, shellThetaLen), MAT_DARK_STEEL, {
       pos: [0, fy, 0],
-      rot: [Math.PI / 2, 0, 0],
+      rot: [Math.PI / 2, (-5 * Math.PI) / 6, 0],
     });
   }
   for (const y of [2.5, 5.3, 8.0]) {
     addMesh(
-      cutawayOnlyGroup,
-      ringGeo(1.24, 1.68, 24, 1, Math.PI * 0.22, Math.PI * 1.36),
+      cutawayShellPivot,
+      ringGeo(1.24, 1.68, 24, 1, -Math.PI / 6, shellThetaLen),
       MAT_DARK_STEEL,
       {
         pos: [0, y, 0],
         rot: [-Math.PI / 2, 0, 0],
       }
     );
-    addMesh(cutawayOnlyGroup, torusGeo(1.65, 0.028, 6, 24, Math.PI * 1.32), MAT_SAFETY_YELLOW, {
+    addMesh(cutawayShellPivot, torusGeo(1.65, 0.028, 6, 24, shellThetaLen), MAT_SAFETY_YELLOW, {
       pos: [0, y + 0.34, 0],
-      rot: [Math.PI / 2, 0, 0],
+      rot: [Math.PI / 2, (-5 * Math.PI) / 6, 0],
     });
   }
 
-  // Glowing Orange Cutaway Vertical Edge Strips & Arcs
-  addMesh(cutawayOnlyGroup, boxGeo(0.075, 9.1, 0.075), MAT_CUTAWAY_RIM, {
-    pos: [Math.sin(shellThetaStart) * 1.22, 4.95, Math.cos(shellThetaStart) * 1.22],
+  // Glowing Orange Cutaway Vertical Edge Strips & Top/Bottom Opening Arcs
+  addMesh(cutawayShellPivot, boxGeo(0.075, 9.1, 0.075), MAT_CUTAWAY_RIM, {
+    pos: [rimEdgeX, 4.95, rimEdgeZ],
   });
-  addMesh(cutawayOnlyGroup, boxGeo(0.075, 9.1, 0.075), MAT_CUTAWAY_RIM, {
-    pos: [
-      Math.sin(shellThetaStart + shellThetaLen) * 1.22,
-      4.95,
-      Math.cos(shellThetaStart + shellThetaLen) * 1.22,
-    ],
+  addMesh(cutawayShellPivot, boxGeo(0.075, 9.1, 0.075), MAT_CUTAWAY_RIM, {
+    pos: [-rimEdgeX, 4.95, rimEdgeZ],
   });
-  addMesh(cutawayOnlyGroup, torusGeo(1.21, 0.05, 8, 28, Math.PI * 0.65), MAT_CUTAWAY_RIM, {
+  addMesh(cutawayShellPivot, torusGeo(1.21, 0.05, 8, 24, (Math.PI * 2) / 3), MAT_CUTAWAY_RIM, {
     pos: [0, 9.48, 0],
-    rot: [Math.PI / 2, 0, 0],
+    rot: [Math.PI / 2, -Math.PI / 6, 0],
   });
-  addMesh(cutawayOnlyGroup, torusGeo(1.21, 0.05, 8, 28, Math.PI * 0.65), MAT_CUTAWAY_RIM, {
+  addMesh(cutawayShellPivot, torusGeo(1.21, 0.05, 8, 24, (Math.PI * 2) / 3), MAT_CUTAWAY_RIM, {
     pos: [0, 0.42, 0],
-    rot: [Math.PI / 2, 0, 0],
+    rot: [Math.PI / 2, -Math.PI / 6, 0],
   });
 
   // Warm Interior Backplate
   addMesh(
-    cutawayOnlyGroup,
+    cutawayShellPivot,
     cylGeo(1.12, 1.12, 8.8, 20, 1, true, shellThetaStart, shellThetaLen),
     MAT_CUTAWAY_INTERIOR_GLOW,
     { pos: [0, 4.95, 0] }
@@ -261,6 +264,7 @@ export function createDistillationTowerVisual(cutaway: boolean, isGhost = false)
     group.add(createScaleWorker([1.95, 0.36, 2.0], -0.4));
   }
 
+  const _colWorld = new THREE.Vector3();
   let isCutawayNow = cutaway;
   const syncVisual = (nextCutaway: boolean) => {
     isCutawayNow = nextCutaway;
@@ -274,8 +278,14 @@ export function createDistillationTowerVisual(cutaway: boolean, isGhost = false)
     syncVisual,
     update: isGhost
       ? undefined
-      : (elapsed, _delta, building) => {
-          if (!bubblesMesh || !isCutawayNow) return;
+      : (elapsed, _delta, building, cameraPos) => {
+          if (!isCutawayNow) return;
+          if (cameraPos) {
+            col.getWorldPosition(_colWorld);
+            const worldYaw = Math.atan2(cameraPos.x - _colWorld.x, cameraPos.z - _colWorld.z);
+            cutawayShellPivot.rotation.y = worldYaw + building.rotation * (Math.PI / 2);
+          }
+          if (!bubblesMesh) return;
           const t = elapsed * (0.28 + building.efficiency * 0.95);
           for (let i = 0; i < BUBBLE_SEEDS.length; i++) {
             const seed = BUBBLE_SEEDS[i];

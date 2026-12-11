@@ -685,13 +685,26 @@ export const useGameStore = create<GameStore>((set, get) => ({
     );
     if (!res.ok) {
       soundEngine.playError();
+      let reasonKey = res.reasonKey ?? 'incompatible_fluid';
+      if (reasonKey === 'incompatible_fluid') {
+        const fromB = sim.buildings.find((b) => b.id === fromBuildingId);
+        const toB = sim.buildings.find((b) => b.id === toBuildingId);
+        const fromPort = fromB
+          ? BUILDING_CATALOG[fromB.kind].ports.find((p) => p.id === fromPortId)
+          : undefined;
+        if (
+          fromPort?.produces === 'heavy_oil' &&
+          (toB?.kind === 'loading_bay' || toB?.kind === 'export_terminal')
+        ) {
+          reasonKey = 'heavy_needs_cracker';
+        }
+      }
       set({
         toastMessage: {
-          key: `reason_${res.reasonKey ?? 'incompatible_fluid'}`,
+          key: `reason_${reasonKey}`,
           isError: true,
           nonce: Date.now(),
         },
-        pendingPipeOrigin: null,
         hoveredPort: null,
       });
       return;

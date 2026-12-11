@@ -91,8 +91,10 @@ export function createStorageTankVisual(
   group.add(solidOnlyGroup);
   group.add(cutawayOnlyGroup);
 
-  const shellThetaStart = Math.PI * 0.68;
-  const shellThetaLen = Math.PI * 1.38;
+  const shellThetaStart = Math.PI / 3;
+  const shellThetaLen = (Math.PI * 4) / 3;
+  const tankEdgeX = Math.sin(shellThetaStart) * 1.4;
+  const tankEdgeZ = Math.cos(shellThetaStart) * 1.4;
 
   // Solid tank shell + wind girders + handrail + roof
   addMesh(solidOnlyGroup, cylGeo(1.4, 1.4, 2.42, 26, 1, false, 0, Math.PI * 2), MAT_WHITE_PANEL, {
@@ -116,9 +118,11 @@ export function createStorageTankVisual(
   });
   addMesh(solidOnlyGroup, cylGeo(0.16, 0.2, 0.26, 10), MAT_SAFETY_RED, { pos: [0, 2.82, 0] });
 
-  // Cutaway tank shell + wind girders + handrail + glowing seams + fluid column + pontoon roof
+  // Camera-facing cutaway shell pivot
+  const shellPivot = new THREE.Group();
+  cutawayOnlyGroup.add(shellPivot);
   addMesh(
-    cutawayOnlyGroup,
+    shellPivot,
     cylGeo(1.4, 1.4, 2.42, 26, 1, true, shellThetaStart, shellThetaLen),
     MAT_CUTAWAY_SHELL_DOUBLE,
     {
@@ -128,24 +132,20 @@ export function createStorageTankVisual(
     }
   );
   for (const ry of [0.7, 1.55, 2.58]) {
-    addMesh(cutawayOnlyGroup, torusGeo(1.42, 0.035, 6, 26, Math.PI * 1.36), MAT_DARK_STEEL, {
+    addMesh(shellPivot, torusGeo(1.42, 0.035, 6, 26, shellThetaLen), MAT_DARK_STEEL, {
       pos: [0, ry, 0],
-      rot: [Math.PI / 2, 0, 0],
+      rot: [Math.PI / 2, (-5 * Math.PI) / 6, 0],
     });
   }
-  addMesh(cutawayOnlyGroup, torusGeo(1.36, 0.025, 6, 26, Math.PI * 1.32), MAT_SAFETY_YELLOW, {
+  addMesh(shellPivot, torusGeo(1.36, 0.025, 6, 26, shellThetaLen), MAT_SAFETY_YELLOW, {
     pos: [0, 2.84, 0],
-    rot: [Math.PI / 2, 0, 0],
+    rot: [Math.PI / 2, (-5 * Math.PI) / 6, 0],
   });
-  addMesh(cutawayOnlyGroup, boxGeo(0.065, 2.42, 0.065), MAT_CUTAWAY_RIM, {
-    pos: [Math.sin(shellThetaStart) * 1.4, 1.42, Math.cos(shellThetaStart) * 1.4],
+  addMesh(shellPivot, boxGeo(0.065, 2.42, 0.065), MAT_CUTAWAY_RIM, {
+    pos: [tankEdgeX, 1.42, tankEdgeZ],
   });
-  addMesh(cutawayOnlyGroup, boxGeo(0.065, 2.42, 0.065), MAT_CUTAWAY_RIM, {
-    pos: [
-      Math.sin(shellThetaStart + shellThetaLen) * 1.4,
-      1.42,
-      Math.cos(shellThetaStart + shellThetaLen) * 1.4,
-    ],
+  addMesh(shellPivot, boxGeo(0.065, 2.42, 0.065), MAT_CUTAWAY_RIM, {
+    pos: [-tankEdgeX, 1.42, tankEdgeZ],
   });
 
   // Unit-height fluid cylinder scaled dynamically via scale.y (ZERO geometry rebuild!)
@@ -171,6 +171,7 @@ export function createStorageTankVisual(
     pontoonRing.position.y = 0.36 + liquidHeight;
   };
 
+  const _tankWorld = new THREE.Vector3();
   const syncVisual = (isCutaway: boolean, b?: BuildingInstance) => {
     solidOnlyGroup.visible = !isCutaway;
     cutawayOnlyGroup.visible = isCutaway;
@@ -183,9 +184,14 @@ export function createStorageTankVisual(
     syncVisual,
     update: isGhost
       ? undefined
-      : (_elapsed, _delta, b) => {
+      : (_elapsed, _delta, b, cameraPos) => {
           if (cutawayOnlyGroup.visible) {
             applyFluidState(b);
+            if (cameraPos) {
+              group.getWorldPosition(_tankWorld);
+              const worldYaw = Math.atan2(cameraPos.x - _tankWorld.x, cameraPos.z - _tankWorld.z);
+              shellPivot.rotation.y = worldYaw + b.rotation * (Math.PI / 2);
+            }
           }
         },
     dispose: () => {},
@@ -318,8 +324,10 @@ export function createCatCrackerVisual(cutaway: boolean, isGhost = false): Facil
 
   addMesh(reactor, cylGeo(0.98, 1.08, 0.5, 22), MAT_DARK_STEEL, { pos: [0, 0.52, 0] });
 
-  const shellThetaStart = Math.PI * 0.68;
-  const shellThetaLen = Math.PI * 1.38;
+  const shellThetaStart = Math.PI / 3;
+  const shellThetaLen = (Math.PI * 4) / 3;
+  const rxEdgeX = Math.sin(shellThetaStart) * 0.94;
+  const rxEdgeZ = Math.cos(shellThetaStart) * 0.94;
 
   const reactorSolid = addMesh(
     reactor,
@@ -330,24 +338,22 @@ export function createCatCrackerVisual(cutaway: boolean, isGhost = false): Facil
 
   const reactorCutGroup = new THREE.Group();
   reactor.add(reactorCutGroup);
+  const reactorShellPivot = new THREE.Group();
+  reactorCutGroup.add(reactorShellPivot);
   addMesh(
-    reactorCutGroup,
+    reactorShellPivot,
     cylGeo(0.94, 0.94, 4.7, 24, 1, true, shellThetaStart, shellThetaLen),
     MAT_CUTAWAY_SHELL_DOUBLE,
     { pos: [0, 2.75, 0], castShadow: shadow }
   );
-  addMesh(reactorCutGroup, boxGeo(0.065, 4.7, 0.065), MAT_CUTAWAY_RIM, {
-    pos: [Math.sin(shellThetaStart) * 0.94, 2.75, Math.cos(shellThetaStart) * 0.94],
+  addMesh(reactorShellPivot, boxGeo(0.065, 4.7, 0.065), MAT_CUTAWAY_RIM, {
+    pos: [rxEdgeX, 2.75, rxEdgeZ],
   });
-  addMesh(reactorCutGroup, boxGeo(0.065, 4.7, 0.065), MAT_CUTAWAY_RIM, {
-    pos: [
-      Math.sin(shellThetaStart + shellThetaLen) * 0.94,
-      2.75,
-      Math.cos(shellThetaStart + shellThetaLen) * 0.94,
-    ],
+  addMesh(reactorShellPivot, boxGeo(0.065, 4.7, 0.065), MAT_CUTAWAY_RIM, {
+    pos: [-rxEdgeX, 2.75, rxEdgeZ],
   });
   addMesh(
-    reactorCutGroup,
+    reactorShellPivot,
     cylGeo(0.85, 0.85, 4.5, 18, 1, true, shellThetaStart, shellThetaLen),
     MAT_CUTAWAY_INTERIOR_GLOW,
     { pos: [0, 2.75, 0] }
@@ -390,6 +396,7 @@ export function createCatCrackerVisual(cutaway: boolean, isGhost = false): Facil
     castShadow: shadow,
   });
 
+  const _rxWorld = new THREE.Vector3();
   const syncVisual = (isCutaway: boolean) => {
     reactorSolid.visible = !isCutaway;
     reactorCutGroup.visible = isCutaway;
@@ -401,9 +408,14 @@ export function createCatCrackerVisual(cutaway: boolean, isGhost = false): Facil
     syncVisual,
     update: isGhost
       ? undefined
-      : (elapsed, _delta, building) => {
+      : (elapsed, _delta, building, cameraPos) => {
           if (reactorCutGroup.visible) {
             bedMesh.scale.y = 1 + Math.sin(elapsed * 6.5) * 0.08 * (0.3 + building.efficiency);
+            if (cameraPos) {
+              reactor.getWorldPosition(_rxWorld);
+              const worldYaw = Math.atan2(cameraPos.x - _rxWorld.x, cameraPos.z - _rxWorld.z);
+              reactorShellPivot.rotation.y = worldYaw + building.rotation * (Math.PI / 2);
+            }
           }
         },
     dispose: () => {},

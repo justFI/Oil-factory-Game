@@ -631,7 +631,7 @@ export const BUILDING_CATALOG: Record<BuildingKind, BuildingCatalogEntry> = {
         direction: 'in',
         accepts: ['gasoline', 'premium_gasoline', 'diesel', 'lpg'],
         localOffset: { x: 0, z: 1 },
-        side: 'N',
+        side: 'W',
         labelZh: '成品油接入 B',
         labelEn: 'Fuel In B',
       },

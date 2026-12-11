@@ -413,6 +413,51 @@ export class DioramaEngine {
     return null;
   }
 
+  private pickPortUnderRay(
+    hasOrigin: boolean
+  ): { buildingId: string; portId: string; direction: 'in' | 'out'; isDimmed?: boolean } | null {
+    const portMeshes = this.buildings.getActivePortHitMeshes();
+    const hits = portMeshes.length > 0 ? this.raycaster.intersectObjects(portMeshes, false) : [];
+    if (hits.length > 0) {
+      // When an origin is already picked, strongly prefer compatible target ports over overlapping origin/dimmed spheres
+      let chosen = hits[0];
+      if (hasOrigin) {
+        const compatHit = hits.find((h) => h.object.userData?.isCompatible);
+        if (compatHit) {
+          chosen = compatHit;
+        } else {
+          const nonOriginHit = hits.find((h) => !h.object.userData?.isOrigin);
+          if (nonOriginHit) chosen = nonOriginHit;
+        }
+      }
+      const ud = chosen.object.userData as {
+        buildingId: string;
+        portId: string;
+        direction: 'in' | 'out';
+        isDimmed?: boolean;
+      };
+      return ud;
+    }
+
+    // Fallback: allow hovering/clicking directly on a building body in pipe mode
+    const bldHits = this.raycaster.intersectObjects(this.buildings.getBuildingHitRoots(), true);
+    if (bldHits.length > 0) {
+      const bldId = this.resolveBuildingId(bldHits[0].object);
+      if (bldId) {
+        const best = this.buildings.findBestPortForBuildingClick(bldId, bldHits[0].point, hasOrigin);
+        if (best) {
+          return {
+            buildingId: best.buildingId,
+            portId: best.portId,
+            direction: best.direction,
+            isDimmed: hasOrigin && !best.isCompatible,
+          };
+        }
+      }
+    }
+    return null;
+  }
+
   private handlePointerMove = (e: PointerEvent): void => {
     // Skip raycasting while orbiting/panning the camera
     if (e.buttons !== 0) return;
@@ -422,17 +467,12 @@ export class DioramaEngine {
     this.updateRayFromEvent(e);
 
     if (state.activeTool === 'pipe') {
-      const portMeshes = this.buildings.getActivePortHitMeshes();
-      const hits = portMeshes.length > 0 ? this.raycaster.intersectObjects(portMeshes, false) : [];
-      if (hits.length > 0) {
-        const { buildingId, portId } = hits[0].object.userData as {
-          buildingId: string;
-          portId: string;
-        };
+      const picked = this.pickPortUnderRay(Boolean(state.pendingPipeOrigin));
+      if (picked && !picked.isDimmed) {
         canvas.style.cursor = 'pointer';
-        state.setHoveredPort({ buildingId, portId });
+        state.setHoveredPort({ buildingId: picked.buildingId, portId: picked.portId });
       } else {
-        canvas.style.cursor = 'auto';
+        canvas.style.cursor = picked ? 'not-allowed' : 'auto';
         state.setHoveredPort(null);
       }
       return;
@@ -470,6 +510,10 @@ export class DioramaEngine {
   };
 
   private handlePointerDown = (e: PointerEvent): void => {
+    // Blur any previously clicked HUD button so keyboard shortcuts / Enter never accidentally re-toggle it
+    if (document.activeElement instanceof HTMLElement && document.activeElement !== this.renderer.domElement) {
+      document.activeElement.blur();
+    }
     if (e.button === 0) {
       this.pointerDownPos = { x: e.clientX, y: e.clientY };
     }
@@ -499,25 +543,19 @@ export class DioramaEngine {
     this.updateRayFromEvent(e);
 
     if (state.activeTool === 'pipe') {
-      const portMeshes = this.buildings.getActivePortHitMeshes();
-      const hits = portMeshes.length > 0 ? this.raycaster.intersectObjects(portMeshes, false) : [];
-      if (hits.length > 0) {
-        const { buildingId, portId, direction } = hits[0].object.userData as {
-          buildingId: string;
-          portId: string;
-          direction: 'in' | 'out';
-        };
-        const origin = state.pendingPipeOrigin;
+      const origin = state.pendingPipeOrigin;
+      const picked = this.pickPortUnderRay(Boolean(origin));
+      if (picked) {
         const cachedPath = origin
           ? this.pipelines.getCachedPreviewPath(
               origin.buildingId,
               origin.portId,
-              buildingId,
-              portId,
+              picked.buildingId,
+              picked.portId,
               state.structureVersion
             )
           : undefined;
-        state.handlePortClick(buildingId, portId, direction, cachedPath);
+        state.handlePortClick(picked.buildingId, picked.portId, picked.direction, cachedPath);
       }
       return;
     }

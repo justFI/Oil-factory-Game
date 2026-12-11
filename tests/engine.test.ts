@@ -199,4 +199,27 @@ describe('simulation engine v2 — Steam-tier systems', () => {
     expect(unlockTech(state, 'seismic_3d')).toBe(true);
     expect(state.unlockedTechs).toContain('seismic_3d');
   });
+
+  it('does NOT complete Stage 1 or campaign when only connecting Pumpjack -> Distiller without Loading Bay and sales', () => {
+    const state = createCareerState(202601);
+    const starter = state.reservoirs.find((r) => r.discovered)!;
+    const pj = placeBuilding(state, 'pumpjack', starter.gx - 1, starter.gz - 1, 0).building!;
+    const cdu = placeBuilding(state, 'distillation_tower', 16, 10, 0).building!;
+    expect(connectPipe(state, pj.id, 'crude_out', cdu.id, 'crude_in').ok).toBe(true);
+
+    for (let i = 0; i < 100; i++) {
+      stepSimulation(state, 0.1);
+    }
+
+    const mDistill = state.milestones.find((m) => m.id === 'm1_distill')!;
+    const mLoader = state.milestones.find((m) => m.id === 'm1_loader')!;
+    const mSell = state.milestones.find((m) => m.id === 'm1_sell')!;
+
+    expect(mDistill.completed).toBe(true);
+    expect(mLoader.completed).toBe(false);
+    expect(mSell.completed).toBe(false);
+    expect(state.stage).toBe(1);
+    expect(state.campaignResult).toBeNull();
+    expect(state.milestones.every((m) => m.completed)).toBe(false);
+  });
 });

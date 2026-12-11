@@ -85,8 +85,8 @@ export function getBuildingPortInfo(building: BuildingInstance, portId: string):
 
   const wx = gridToWorldX(gx);
   const wz = gridToWorldZ(gz);
-  const worldExitX = wx + delta.dx * (CELL_SIZE * 0.58);
-  const worldExitZ = wz + delta.dz * (CELL_SIZE * 0.58);
+  const worldExitX = wx + delta.dx * (CELL_SIZE * 0.45);
+  const worldExitZ = wz + delta.dz * (CELL_SIZE * 0.45);
 
   return {
     buildingId: building.id,
@@ -322,8 +322,8 @@ export function getPreviewPortPositions(
     const wz = gridToWorldZ(gz + local.z);
     return {
       port,
-      worldExitX: wx + delta.dx * (CELL_SIZE * 0.58),
-      worldExitZ: wz + delta.dz * (CELL_SIZE * 0.58),
+      worldExitX: wx + delta.dx * (CELL_SIZE * 0.45),
+      worldExitZ: wz + delta.dz * (CELL_SIZE * 0.45),
       side,
     };
   });
@@ -385,6 +385,21 @@ export function routePipePath(
   const fromInfo = getBuildingPortInfo(fromBuilding, fromPortId);
   const toInfo = getBuildingPortInfo(toBuilding, toPortId);
   if (!fromInfo || !toInfo) return null;
+
+  // Fast path: directly adjacent buildings whose ports face straight into each other
+  if (
+    fromInfo.exitGx === toInfo.gx &&
+    fromInfo.exitGz === toInfo.gz &&
+    toInfo.exitGx === fromInfo.gx &&
+    toInfo.exitGz === fromInfo.gz
+  ) {
+    return [
+      { x: fromInfo.worldX, y: PIPE_BASE_Y, z: fromInfo.worldZ },
+      { x: fromInfo.worldExitX, y: PIPE_BASE_Y, z: fromInfo.worldExitZ },
+      { x: toInfo.worldExitX, y: PIPE_BASE_Y, z: toInfo.worldExitZ },
+      { x: toInfo.worldX, y: PIPE_BASE_Y, z: toInfo.worldZ },
+    ];
+  }
 
   _blocked.fill(0);
   _occupied.fill(0);

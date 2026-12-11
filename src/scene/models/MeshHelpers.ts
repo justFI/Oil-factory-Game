@@ -12,7 +12,12 @@ export const NOOP_RAYCAST: THREE.Object3D['raycast'] = () => {};
 
 export interface FacilityVisual {
   group: THREE.Group;
-  update?: (elapsed: number, delta: number, building: BuildingInstance) => void;
+  update?: (
+    elapsed: number,
+    delta: number,
+    building: BuildingInstance,
+    cameraPos?: THREE.Vector3
+  ) => void;
   syncVisual?: (cutaway: boolean, building?: BuildingInstance) => void;
   dispose: () => void;
 }

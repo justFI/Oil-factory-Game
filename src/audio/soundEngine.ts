@@ -74,17 +74,49 @@ class IndustrialSoundEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(found ? 440 : 280, now);
-    osc.frequency.exponentialRampToValueAtTime(found ? 680 : 120, now + 0.32);
-    gain.gain.setValueAtTime(0.14, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.36);
+
+    // 1. Sub-bass seismic thumper impact
+    const thump = ctx.createOscillator();
+    const thumpGain = ctx.createGain();
+    thump.type = 'sine';
+    thump.frequency.setValueAtTime(105, now);
+    thump.frequency.exponentialRampToValueAtTime(34, now + 0.22);
+    thumpGain.gain.setValueAtTime(0.22, now);
+    thumpGain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+    thump.connect(thumpGain);
+    thumpGain.connect(ctx.destination);
+    thump.start(now);
+    thump.stop(now + 0.26);
+
+    // 2. Crisp sonar pulse ping
+    const ping = ctx.createOscillator();
+    const pingGain = ctx.createGain();
+    ping.type = 'sine';
+    ping.frequency.setValueAtTime(found ? 520 : 390, now + 0.04);
+    ping.frequency.exponentialRampToValueAtTime(found ? 780 : 210, now + 0.34);
+    pingGain.gain.setValueAtTime(0.11, now + 0.04);
+    pingGain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+    ping.connect(pingGain);
+    pingGain.connect(ctx.destination);
+    ping.start(now + 0.04);
+    ping.stop(now + 0.4);
+
+    // 3. Shimmering harmonic lock-on chime when oil reservoir is uncovered
+    if (found) {
+      [784, 1046.5, 1318.5].forEach((freq, i) => {
+        const t0 = now + 0.16 + i * 0.065;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, t0);
+        g.gain.setValueAtTime(0.09, t0);
+        g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.28);
+        osc.connect(g);
+        g.connect(ctx.destination);
+        osc.start(t0);
+        osc.stop(t0 + 0.3);
+      });
+    }
   }
 
   public playCashChime(): void {

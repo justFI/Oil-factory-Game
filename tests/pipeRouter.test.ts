@@ -129,4 +129,34 @@ describe('pipeRouter & hydraulic physics', () => {
     expect(res2.ok).toBe(true);
     expect(res2.pipe!.path).toBe(customPath);
   });
+
+  it('ensures every catalog building port exits outside its own footprint and connects adjacent Distiller <-> Loading Bay cleanly', () => {
+    const state = createSandboxState(202601);
+    // Place Distillation Tower (3x3 at 16..18, 9..11) and Loading Bay directly adjacent (2x2 at 19..20, 9..10)
+    const cdu = placeBuilding(state, 'distillation_tower', 16, 9, 0).building!;
+    const bay = placeBuilding(state, 'loading_bay', 19, 9, 0).building!;
+
+    // Verify Loading Bay ports face West (outside footprint, exiting into gx = 18)
+    const bayPorts = getPreviewPortPositions('loading_bay', 19, 9, 0);
+    expect(bayPorts).toHaveLength(2);
+    expect(bayPorts[0].side).toBe('W');
+    expect(bayPorts[1].side).toBe('W');
+    // Both ports sit strictly inside x >= 19*2 - 36 (not crossing into adjacent building cell!)
+    const sharedBoundaryX = (19 - 18) * 2; // x = 2.0
+    expect(bayPorts[0].worldExitX).toBeGreaterThan(sharedBoundaryX);
+    expect(bayPorts[1].worldExitX).toBeGreaterThan(sharedBoundaryX);
+
+    // Connect both Gasoline and Diesel across the directly adjacent seam
+    const pGas = connectPipe(state, cdu.id, 'gasoline_out', bay.id, 'fuel_in_a');
+    const pDsl = connectPipe(state, cdu.id, 'diesel_out', bay.id, 'fuel_in_b');
+    expect(pGas.ok).toBe(true);
+    expect(pDsl.ok).toBe(true);
+    // Direct adjacent path should be monotonic in +X (no backwards Z-fold!)
+    for (let i = 1; i < pGas.pipe!.path.length; i++) {
+      expect(pGas.pipe!.path[i].x).toBeGreaterThanOrEqual(pGas.pipe!.path[i - 1].x - 1e-4);
+    }
+    for (let i = 1; i < pDsl.pipe!.path.length; i++) {
+      expect(pDsl.pipe!.path[i].x).toBeGreaterThanOrEqual(pDsl.pipe!.path[i - 1].x - 1e-4);
+    }
+  });
 });

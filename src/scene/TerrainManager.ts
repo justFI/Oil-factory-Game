@@ -12,7 +12,6 @@ import {
   MAT_GHOST_RIM_VALID,
   MAT_INVISIBLE_HIT,
   MAT_STEEL,
-  MAT_SURVEY_CURSOR,
   MAT_ZONE_OFFSHORE,
   MAT_ZONE_OILFIELD,
   MAT_ZONE_REFINERY,
@@ -22,6 +21,7 @@ import { getProceduralTextures } from './ProceduralTextures';
 import {
   addMesh,
   boxGeo,
+  coneGeo,
   cylGeo,
   disableRaycastRecursive,
   planeGeo,
@@ -83,22 +83,33 @@ interface ReservoirVisual {
   undiscoveredMesh: THREE.Mesh;
   discoveredGroup: THREE.Group;
   oilPocketMesh: THREE.Mesh;
+  wasDiscovered: boolean;
+  revealAge: number;
+  revealGroup: THREE.Group;
+  revealBeamMat: THREE.MeshBasicMaterial;
+  revealRing: THREE.Mesh;
+  revealRingMat: THREE.MeshBasicMaterial;
 }
 
 interface PingVisual {
   group: THREE.Group;
-  topRing: THREE.Mesh;
-  subRing: THREE.Mesh;
-  topMat: THREE.MeshBasicMaterial;
-  subMat: THREE.MeshBasicMaterial;
+  waveMat: THREE.ShaderMaterial;
+  beamMesh: THREE.Mesh;
+  beamMat: THREE.MeshBasicMaterial;
+  subConeMesh: THREE.Mesh;
+  subConeMat: THREE.MeshBasicMaterial;
+  bearingGroup: THREE.Group | null;
+  bearingArrowMesh: THREE.Mesh | null;
+  bearingMat: THREE.MeshBasicMaterial | null;
+  radiusWorld: number;
 }
 
 export class TerrainManager {
   public readonly root = new THREE.Group();
   private readonly hitPlane: THREE.Mesh;
-  private readonly waterMesh: THREE.Mesh;
   private readonly oceanSurfaceMat: THREE.ShaderMaterial;
-  private readonly foamMesh: THREE.Mesh;
+  private readonly waterCutFace: THREE.Mesh;
+  private readonly waterCutMat: THREE.ShaderMaterial;
   private readonly cutawayFrameGroup = new THREE.Group();
 
   private readonly zoneOilfield: THREE.Mesh;
@@ -106,6 +117,7 @@ export class TerrainManager {
   private readonly zoneOffshore: THREE.Mesh;
 
   private readonly surveyCursor: THREE.Mesh;
+  private readonly surveyCursorMat: THREE.ShaderMaterial;
   private readonly buildFootprintGroup = new THREE.Group();
   private readonly footprintFill: THREE.Mesh;
   private readonly rimNorth: THREE.Mesh;
@@ -142,6 +154,7 @@ export class TerrainManager {
           normalScale: new THREE.Vector2(0.45, 0.45),
           roughness,
           metalness: 0.04,
+          side: THREE.DoubleSide,
           clippingPlanes: [strataClipPlane],
         })
       );
@@ -208,24 +221,17 @@ export class TerrainManager {
         clippingPlanes: [strataClipPlane],
       })
     );
-    const waterMat = mkMat(
+    const waterSideMat = mkMat(
       new THREE.MeshStandardMaterial({
-        color: '#1785cc',
-        emissive: '#08385c',
-        emissiveIntensity: 0.22,
+        color: '#116eb0',
+        emissive: '#073152',
+        emissiveIntensity: 0.24,
         transparent: true,
-        opacity: 0.62,
-        roughness: 0.14,
-        metalness: 0.18,
-        envMapIntensity: 1.25,
-        clippingPlanes: [strataClipPlane],
-      })
-    );
-    const foamMat = mkMat(
-      new THREE.MeshBasicMaterial({
-        color: '#e0f7ff',
-        transparent: true,
-        opacity: 0.62,
+        opacity: 0.56,
+        roughness: 0.2,
+        metalness: 0.1,
+        depthWrite: false,
+        side: THREE.DoubleSide,
         clippingPlanes: [strataClipPlane],
       })
     );
@@ -266,7 +272,7 @@ export class TerrainManager {
     addMesh(terrainVisuals, boxGeo(0.28, 0.04, MAP_D - 0.6), hazardMat, {
       pos: [-MAP_W / 2 + OILFIELD_W + REFINERY_W - 0.16, 0.055, 0],
     });
-    // 3. Highway Zone, Asphalt Road, Curbs, Coast Sand
+    // 3. Highway Zone, Asphalt Road, Curbs, Coast Sand (ends cleanly at x = 24.0, no water overlap!)
     addMesh(terrainVisuals, boxGeo(HIGHWAY_W, 0.3, MAP_D), highwayGrassMat, {
       pos: [-MAP_W / 2 + OILFIELD_W + REFINERY_W + HIGHWAY_W / 2, -0.15, 0],
       receiveShadow: true,
@@ -283,23 +289,94 @@ export class TerrainManager {
       pos: [16.05, 0.06, 0],
       receiveShadow: true,
     });
-    addMesh(terrainVisuals, boxGeo(1.6, 0.34, MAP_D), sandMat, {
-      pos: [23.3, -0.12, 0],
+    addMesh(terrainVisuals, boxGeo(1.6, 0.3, MAP_D), sandMat, {
+      pos: [23.2, -0.15, 0],
       receiveShadow: true,
     });
 
-    // 4. Offshore Seabed, Animated Water Volume & Custom GLSL Ocean Surface Shader (#05)
+    // 4. Offshore Seabed + Non-Overlapping Open-Top Water Walls + GLSL Water Cutaway Face + GLSL Ocean Surface
+    const offshoreCenterX = MAP_W / 2 - OFFSHORE_W / 2; // 30
+    const waterDepthH = 2.76; // spans y = -2.90 to -0.14 (strictly below oceanSurface at -0.12!)
+    const waterMidY = -1.52;
+
     addMesh(terrainVisuals, boxGeo(OFFSHORE_W, 0.6, MAP_D), seabedMat, {
-      pos: [MAP_W / 2 - OFFSHORE_W / 2, -3.2, 0],
+      pos: [offshoreCenterX, -3.2, 0],
       receiveShadow: true,
     });
-    this.waterMesh = addMesh(terrainVisuals, boxGeo(OFFSHORE_W, 2.78, MAP_D), waterMat, {
-      pos: [MAP_W / 2 - OFFSHORE_W / 2, -1.52, 0],
+
+    // Open-top underwater enclosure walls (East, North, Coast West) — zero overlapping top face!
+    const eastWaterWall = addMesh(terrainVisuals, planeGeo(MAP_D, waterDepthH), waterSideMat, {
+      pos: [MAP_W / 2, waterMidY, 0],
+      rot: [0, Math.PI / 2, 0],
     });
+    eastWaterWall.renderOrder = 1;
+
+    const northWaterWall = addMesh(terrainVisuals, planeGeo(OFFSHORE_W, waterDepthH), waterSideMat, {
+      pos: [offshoreCenterX, waterMidY, -MAP_D / 2],
+      rot: [0, Math.PI, 0],
+    });
+    northWaterWall.renderOrder = 1;
+
+    const coastWaterWall = addMesh(terrainVisuals, planeGeo(MAP_D, waterDepthH), waterSideMat, {
+      pos: [MAP_W / 2 - OFFSHORE_W + 0.01, waterMidY, 0],
+      rot: [0, -Math.PI / 2, 0],
+    });
+    coastWaterWall.renderOrder = 1;
+
+    // Dedicated Front Water Cutaway Cross-Section Plane (tracks strataSliceZ, crisp gradient & meniscus!)
+    this.waterCutMat = mkMat(
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        uniforms: {
+          uTime: { value: 0 },
+          uTopColor: { value: new THREE.Color('#2ca8e8') },
+          uBotColor: { value: new THREE.Color('#093c6e') },
+          uMeniscusColor: { value: new THREE.Color('#d8f5ff') },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform float uTime;
+          uniform vec3 uTopColor;
+          uniform vec3 uBotColor;
+          uniform vec3 uMeniscusColor;
+          varying vec2 vUv;
+          void main() {
+            vec3 grad = mix(uBotColor, uTopColor, smoothstep(0.0, 0.96, vUv.y));
+            // Subtle sunlit underwater caustics near top
+            float shaft1 = sin(vUv.x * 18.0 + uTime * 0.9 + vUv.y * 3.0) * 0.5 + 0.5;
+            float shaft2 = sin(vUv.x * 31.0 - uTime * 0.65 - vUv.y * 2.2) * 0.5 + 0.5;
+            float caustic = pow(shaft1 * shaft2, 2.0) * smoothstep(0.15, 0.92, vUv.y) * 0.16;
+            // Crisp bright meniscus line along the water surface edge
+            float meniscus = smoothstep(0.955, 0.995, vUv.y);
+            vec3 col = mix(grad + vec3(0.25, 0.55, 0.7) * caustic, uMeniscusColor, meniscus * 0.72);
+            float alpha = mix(0.68, 0.58, vUv.y) + meniscus * 0.22;
+            gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.9));
+          }
+        `,
+      })
+    );
+    this.waterCutFace = addMesh(
+      terrainVisuals,
+      planeGeo(OFFSHORE_W, waterDepthH + 0.02),
+      this.waterCutMat,
+      { pos: [offshoreCenterX, waterMidY + 0.01, MAP_D / 2] }
+    );
+    this.waterCutFace.renderOrder = 2;
+
+    // Steady, Z-Fight-Free GLSL Ocean Surface with Integrated Animated Shore Foam
     this.oceanSurfaceMat = mkMat(
       new THREE.ShaderMaterial({
         transparent: true,
         depthWrite: false,
+        side: THREE.DoubleSide,
         uniforms: {
           uTime: { value: 0 },
           uClipZ: { value: 22.5 },
@@ -327,26 +404,28 @@ export class TerrainManager {
           varying vec3 vWorldPos;
           void main() {
             if (vWorldPos.z > uClipZ) discard;
-            float w1 = sin(vUv.x * 22.0 + uTime * 1.9 + sin(vUv.y * 14.0 - uTime * 1.1) * 0.7);
-            float w2 = cos(vUv.y * 34.0 - uTime * 1.45 + vUv.x * 10.0);
-            float crest = smoothstep(0.55, 0.98, 0.5 + 0.25 * w1 + 0.25 * w2);
-            float shoreBand = smoothstep(0.14, 0.0, vUv.x);
-            float shoreRipple = smoothstep(0.35, 0.85, sin(vUv.x * 55.0 - uTime * 2.8) * 0.5 + 0.5);
-            vec3 base = mix(uShallowColor, uDeepColor, smoothstep(0.05, 0.85, vUv.x));
-            vec3 col = mix(base, uFoamColor, clamp(crest * 0.34 + shoreBand * shoreRipple * 0.75, 0.0, 1.0));
-            float alpha = mix(0.68, 0.82, crest * 0.4 + shoreBand * 0.5);
+            float w1 = sin(vUv.x * 20.0 + uTime * 1.6 + sin(vUv.y * 12.0 - uTime * 0.95) * 0.65);
+            float w2 = cos(vUv.y * 30.0 - uTime * 1.25 + vUv.x * 9.0);
+            float crest = smoothstep(0.58, 0.96, 0.5 + 0.25 * w1 + 0.25 * w2);
+            float shoreWave = sin(vUv.y * 18.0 + uTime * 1.8) * 0.014;
+            float shoreDist = max(0.0, vUv.x + shoreWave);
+            float shoreLine = smoothstep(0.055, 0.008, shoreDist);
+            float shoreBand = smoothstep(0.15, 0.01, shoreDist);
+            float shoreRipple = smoothstep(0.38, 0.86, sin(vUv.x * 52.0 - uTime * 2.4) * 0.5 + 0.5);
+            vec3 base = mix(uShallowColor, uDeepColor, smoothstep(0.06, 0.85, vUv.x));
+            float foamAmt = clamp(crest * 0.28 + shoreLine * 0.82 + shoreBand * shoreRipple * 0.48, 0.0, 1.0);
+            vec3 col = mix(base, uFoamColor, foamAmt);
+            float alpha = mix(0.74, 0.88, clamp(crest * 0.35 + shoreLine * 0.55, 0.0, 1.0));
             gl_FragColor = vec4(col, alpha);
           }
         `,
       })
     );
-    addMesh(terrainVisuals, planeGeo(OFFSHORE_W, MAP_D), this.oceanSurfaceMat, {
-      pos: [MAP_W / 2 - OFFSHORE_W / 2, -0.11, 0],
+    const oceanSurfMesh = addMesh(terrainVisuals, planeGeo(OFFSHORE_W, MAP_D), this.oceanSurfaceMat, {
+      pos: [offshoreCenterX, -0.12, 0],
       rot: [-Math.PI / 2, 0, 0],
     });
-    this.foamMesh = addMesh(terrainVisuals, boxGeo(0.42, 0.05, MAP_D - 0.4), foamMat, {
-      pos: [24.15, -0.09, 0],
-    });
+    oceanSurfMesh.renderOrder = 3;
 
     // Subsurface Geological Strata & Diorama Plinth
     addMesh(terrainVisuals, boxGeo(landW, 1.6, MAP_D), topsoilMat, { pos: [landCenterX, -1.1, 0] });
@@ -489,13 +568,60 @@ export class TerrainManager {
     terrainVisuals.add(this.reservoirsGroup);
     terrainVisuals.add(this.pingsGroup);
 
-    // Survey Hover Cursor
+    // Animated GLSL Tactical Sonar Hover Reticle (matches exact scan radius!)
+    this.surveyCursorMat = mkMat(
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        uniforms: {
+          uTime: { value: 0 },
+          uColor: { value: new THREE.Color('#38bdf8') },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv * 2.0 - 1.0;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform float uTime;
+          uniform vec3 uColor;
+          varying vec2 vUv;
+          void main() {
+            float r = length(vUv);
+            if (r > 1.0) discard;
+            float ang = atan(vUv.y, vUv.x);
+            // Crisp outer boundary ring + dashed inner range rings
+            float outer = smoothstep(0.955, 0.978, r) * (1.0 - smoothstep(0.985, 1.0, r));
+            float tickDash = step(0.0, sin(ang * 18.0));
+            float midRing = smoothstep(0.648, 0.662, r) * (1.0 - smoothstep(0.668, 0.682, r)) * (0.35 + 0.65 * tickDash);
+            float innerRing = smoothstep(0.32, 0.334, r) * (1.0 - smoothstep(0.34, 0.354, r)) * 0.55;
+            // Center precision crosshair
+            float crossX = (1.0 - smoothstep(0.008, 0.016, abs(vUv.y))) * step(r, 0.16) * step(0.035, r);
+            float crossY = (1.0 - smoothstep(0.008, 0.016, abs(vUv.x))) * step(r, 0.16) * step(0.035, r);
+            float centerDot = 1.0 - smoothstep(0.02, 0.036, r);
+            // Rotating radar sweep beam
+            float sweepAng = mod(ang + uTime * 2.6 + 6.2831853, 6.2831853);
+            float sweep = exp(-sweepAng * 2.4) * (1.0 - smoothstep(0.96, 1.0, r));
+            float sweepEdge = smoothstep(0.045, 0.0, sweepAng) * (1.0 - smoothstep(0.97, 1.0, r));
+            float fill = (1.0 - r * r) * 0.09;
+            float alpha = clamp(outer * 0.92 + midRing * 0.45 + innerRing * 0.4 + (crossX + crossY) * 0.75 + centerDot * 0.9 + sweep * 0.24 + sweepEdge * 0.65 + fill, 0.0, 0.92);
+            vec3 col = mix(uColor, vec3(0.88, 0.98, 1.0), clamp(outer + sweepEdge + centerDot, 0.0, 1.0));
+            gl_FragColor = vec4(col, alpha);
+          }
+        `,
+      })
+    );
+    const baseScanDiameter = 6.2 * CELL_SIZE * 2;
     this.surveyCursor = addMesh(
       terrainVisuals,
-      ringGeo(CELL_SIZE * 2.6, CELL_SIZE * 3.1, 36),
-      MAT_SURVEY_CURSOR,
-      { pos: [0, 0.12, 0], rot: [-Math.PI / 2, 0, 0] }
+      planeGeo(baseScanDiameter, baseScanDiameter),
+      this.surveyCursorMat,
+      { pos: [0, 0.14, 0], rot: [-Math.PI / 2, 0, 0] }
     );
+    this.surveyCursor.renderOrder = 5;
     this.surveyCursor.visible = false;
 
     // Build Footprint Highlight & Glowing Perimeter Rim (scaled dynamically, 0 rebuilds)
@@ -670,6 +796,17 @@ export class TerrainManager {
         this.reservoirsGroup.add(vis.root);
       }
 
+      // Trigger celebratory discovery reveal pillar when newly uncovered by sonar!
+      if (res.discovered && !vis.wasDiscovered) {
+        vis.wasDiscovered = true;
+        vis.revealAge = 0.001;
+        vis.revealGroup.visible = true;
+      } else if (!res.discovered) {
+        vis.wasDiscovered = false;
+        vis.revealAge = -1;
+        vis.revealGroup.visible = false;
+      }
+
       const fillRatio = Math.max(0.15, res.remaining / res.capacity);
       vis.oilPocketMesh.scale.y = fillRatio;
       vis.discoveredGroup.visible = res.discovered;
@@ -680,6 +817,8 @@ export class TerrainManager {
     for (const [id, vis] of this.reservoirVisuals) {
       if (!activeIds.has(id)) {
         this.reservoirsGroup.remove(vis.root);
+        vis.revealBeamMat.dispose();
+        vis.revealRingMat.dispose();
         this.reservoirVisuals.delete(id);
       }
     }
@@ -739,7 +878,56 @@ export class TerrainManager {
       noRaycast: true,
     });
 
-    return { id: res.id, root, undiscoveredMesh, discoveredGroup, oilPocketMesh };
+    // Newly-discovered lock-on reveal beam + expanding ground highlight ring
+    const accentHex =
+      res.kind === 'shale' ? '#ff8c2b' : res.kind === 'offshore' ? '#38bdf8' : '#f59e0b';
+    const revealGroup = new THREE.Group();
+    revealGroup.visible = false;
+    root.add(revealGroup);
+
+    const revealBeamMat = new THREE.MeshBasicMaterial({
+      color: accentHex,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    const beamH = Math.abs(res.depth) + 4.8;
+    const beamMesh = addMesh(revealGroup, cylGeo(0.28, 0.85, beamH, 16, 1, true), revealBeamMat, {
+      pos: [0, beamH * 0.5 - Math.abs(res.depth) * 0.15, 0],
+      noRaycast: true,
+    });
+    beamMesh.renderOrder = 6;
+
+    const revealRingMat = new THREE.MeshBasicMaterial({
+      color: accentHex,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    const revealRing = addMesh(revealGroup, ringGeo(0.85, 1.0, 32), revealRingMat, {
+      pos: [0, -res.depth + 0.16, 0],
+      rot: [-Math.PI / 2, 0, 0],
+      noRaycast: true,
+    });
+    revealRing.renderOrder = 6;
+
+    return {
+      id: res.id,
+      root,
+      undiscoveredMesh,
+      discoveredGroup,
+      oilPocketMesh,
+      wasDiscovered: res.discovered,
+      revealAge: -1,
+      revealGroup,
+      revealBeamMat,
+      revealRing,
+      revealRingMat,
+    };
   }
 
   public updateToolAndHover(
@@ -756,9 +944,9 @@ export class TerrainManager {
 
     if (activeTool === 'survey' && hoverCell) {
       this.surveyCursor.visible = true;
-      const radScale = sim.unlockedTechs?.includes('seismic_3d') ? 1.35 : 1.0;
-      this.surveyCursor.scale.setScalar(radScale);
-      this.surveyCursor.position.set(gridToWorldX(hoverCell.gx), 0.12, gridToWorldZ(hoverCell.gz));
+      const radScale = sim.unlockedTechs?.includes('seismic_3d') ? 8.4 / 6.2 : 1.0;
+      this.surveyCursor.scale.set(radScale, radScale, 1);
+      this.surveyCursor.position.set(gridToWorldX(hoverCell.gx), 0.14, gridToWorldZ(hoverCell.gz));
     } else {
       this.surveyCursor.visible = false;
     }
@@ -813,79 +1001,299 @@ export class TerrainManager {
     return { isValid: false };
   }
 
-  public update(elapsed: number, sim: SimulationState): void {
-    const wave = Math.sin(elapsed * 1.45) * 0.045;
-    this.waterMesh.position.y = -1.52 + wave;
-    this.foamMesh.position.x = 24.15 + Math.sin(elapsed * 1.8) * 0.14;
-    this.oceanSurfaceMat.uniforms.uTime.value = elapsed;
-    this.oceanSurfaceMat.uniforms.uClipZ.value = strataClipPlane.constant;
+  private lastElapsed = 0;
 
-    // Live reservoir depletion fill scale (no rebuild!)
+  private createPingVisual(
+    gx: number,
+    gz: number,
+    foundCount: number,
+    nearestBearingRad: number | undefined,
+    has3d: boolean
+  ): PingVisual {
+    const group = new THREE.Group();
+    group.position.set(gridToWorldX(gx), 0.16, gridToWorldZ(gz));
+
+    const radiusWorld = (has3d ? 8.4 : 6.2) * CELL_SIZE;
+    const isHit = foundCount > 0;
+    const hasEcho = !isHit && typeof nearestBearingRad === 'number';
+    const primaryHex = isHit ? '#ff9f1c' : '#38bdf8';
+    const secondaryHex = isHit ? '#fde047' : '#7dd3fc';
+
+    // 1. High-precision GLSL surface seismic P-wave + S-wave + grid illumination shader
+    const waveMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uProgress: { value: 0 },
+        uTime: { value: 0 },
+        uHit: { value: isHit ? 1.0 : 0.0 },
+        uHasEcho: { value: hasEcho ? 1.0 : 0.0 },
+        uBearing: { value: nearestBearingRad ?? 0.0 },
+        uPrimary: { value: new THREE.Color(primaryHex) },
+        uSecondary: { value: new THREE.Color(secondaryHex) },
+      },
+      vertexShader: `
+        varying vec2 vLocal;
+        void main() {
+          vLocal = uv * 2.0 - 1.0;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uProgress;
+        uniform float uTime;
+        uniform float uHit;
+        uniform float uHasEcho;
+        uniform float uBearing;
+        uniform vec3 uPrimary;
+        uniform vec3 uSecondary;
+        varying vec2 vLocal;
+        void main() {
+          float r = length(vLocal);
+          if (r > 1.0) discard;
+
+          // Ease-out P-wave front (fast crisp leading wave) & S-wave (secondary geological ripple)
+          float pFront = 1.0 - pow(1.0 - clamp(uProgress * 1.45, 0.0, 1.0), 3.0);
+          float sFront = 1.0 - pow(1.0 - clamp((uProgress - 0.14) * 1.25, 0.0, 1.0), 2.4);
+
+          float pBand = exp(-pow((r - pFront) / 0.028, 2.0));
+          float pTrail = smoothstep(pFront - 0.24, pFront, r) * (1.0 - smoothstep(pFront, pFront + 0.018, r)) * 0.34;
+          float sBand = exp(-pow((r - sFront) / 0.045, 2.0)) * 0.62 * step(0.14, uProgress);
+
+          // Crisp scanline grid illuminated ONLY behind the passing wavefront
+          float gridX = abs(fract(vLocal.x * 6.5) - 0.5);
+          float gridY = abs(fract(vLocal.y * 6.5) - 0.5);
+          float gridLine = (1.0 - smoothstep(0.0, 0.055, min(gridX, gridY))) * smoothstep(pFront + 0.02, pFront - 0.02, r);
+          float gridFade = smoothstep(pFront - 0.35, pFront, r);
+
+          // Outer boundary lock-on flash when scan reaches perimeter
+          float edgeLock = exp(-pow((r - 0.985) / 0.022, 2.0)) * smoothstep(0.45, 0.8, pFront);
+
+          // Directional sonar echo wedge pointing toward nearest hidden reservoir!
+          float echoWedge = 0.0;
+          if (uHasEcho > 0.5) {
+            // Note: Plane rotated -PI/2 around X maps local +Y -> world -Z, so world angle = atan(-vLocal.y, vLocal.x)
+            float ang = atan(-vLocal.y, vLocal.x);
+            float diff = abs(atan(sin(ang - uBearing), cos(ang - uBearing)));
+            float sector = (1.0 - smoothstep(0.14, 0.42, diff)) * smoothstep(0.18, 0.98, r);
+            float pulse = 0.55 + 0.45 * sin(r * 22.0 - uTime * 9.0);
+            echoWedge = sector * pulse * smoothstep(0.12, 0.38, uProgress) * 0.72;
+          }
+
+          // Center impact flash
+          float coreFlash = exp(-r * 6.5) * max(0.0, 1.0 - uProgress * 3.8);
+
+          float env = 1.0 - smoothstep(0.68, 1.0, uProgress);
+          float intensity = (pBand * 1.15 + pTrail + sBand + gridLine * gridFade * 0.42 + edgeLock * (0.45 + uHit * 0.75) + coreFlash * 1.2 + echoWedge) * env;
+          if (intensity < 0.01) discard;
+
+          vec3 col = mix(uPrimary, uSecondary, clamp(pBand * 0.7 + coreFlash + echoWedge * 0.6, 0.0, 1.0));
+          if (uHit > 0.5 && edgeLock > 0.2) {
+            col = mix(col, vec3(1.0, 0.92, 0.55), edgeLock * 0.8);
+          }
+          gl_FragColor = vec4(col, clamp(intensity, 0.0, 0.95));
+        }
+      `,
+    });
+    const wavePlane = addMesh(group, planeGeo(radiusWorld * 2, radiusWorld * 2), waveMat, {
+      rot: [-Math.PI / 2, 0, 0],
+      noRaycast: true,
+    });
+    wavePlane.renderOrder = 6;
+
+    // 2. Vertical seismic impact pulse pillar at epicenter
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: secondaryHex,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    const beamMesh = addMesh(group, cylGeo(0.08, 0.32, 6.2, 14, 1, true), beamMat, {
+      pos: [0, 3.1, 0],
+      noRaycast: true,
+    });
+    beamMesh.renderOrder = 7;
+
+    // 3. Subsurface downward acoustic scan cone penetrating into strata cutaway
+    const subConeMat = new THREE.MeshBasicMaterial({
+      color: primaryHex,
+      transparent: true,
+      opacity: 0.48,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    const subConeMesh = addMesh(group, cylGeo(0.25, 1.0, 1.0, 28, 1, true), subConeMat, {
+      pos: [0, -0.5, 0],
+      noRaycast: true,
+    });
+    subConeMesh.renderOrder = 5;
+
+    // 4. 3D Directional Echo Bearing Pointer (animated glowing chevron gliding toward hidden reservoir!)
+    let bearingGroup: THREE.Group | null = null;
+    let bearingArrowMesh: THREE.Mesh | null = null;
+    let bearingMat: THREE.MeshBasicMaterial | null = null;
+
+    if (hasEcho && typeof nearestBearingRad === 'number') {
+      bearingGroup = new THREE.Group();
+      // World direction = (cos(bearing), 0, sin(bearing)); align local +X with that direction
+      bearingGroup.rotation.y = -nearestBearingRad;
+      group.add(bearingGroup);
+
+      bearingMat = new THREE.MeshBasicMaterial({
+        color: '#fde047',
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      // Sleek forward-pointing directional chevron arrow gliding outward along +X
+      bearingArrowMesh = addMesh(bearingGroup, coneGeo(0.65, 1.6, 4), bearingMat, {
+        pos: [radiusWorld * 0.55, 0.42, 0],
+        rot: [0, 0, -Math.PI / 2],
+        noRaycast: true,
+      });
+      bearingArrowMesh.renderOrder = 7;
+    }
+
+    return {
+      group,
+      waveMat,
+      beamMesh,
+      beamMat,
+      subConeMesh,
+      subConeMat,
+      bearingGroup,
+      bearingArrowMesh,
+      bearingMat,
+      radiusWorld,
+    };
+  }
+
+  public update(elapsed: number, sim: SimulationState): void {
+    const dt = Math.min(0.05, Math.max(0, elapsed - this.lastElapsed));
+    this.lastElapsed = elapsed;
+
+    // Sync steady GLSL ocean surface, water cutaway cross-section & orange cutaway frame to strataSliceZ
+    const sliceZ = strataClipPlane.constant;
+    this.oceanSurfaceMat.uniforms.uTime.value = elapsed;
+    this.oceanSurfaceMat.uniforms.uClipZ.value = sliceZ;
+    this.waterCutMat.uniforms.uTime.value = elapsed;
+    this.waterCutFace.position.z = Math.min(MAP_D / 2, Math.max(-MAP_D / 2, sliceZ));
+    this.cutawayFrameGroup.position.z = Math.min(0, sliceZ - MAP_D / 2);
+
+    if (this.surveyCursor.visible) {
+      this.surveyCursorMat.uniforms.uTime.value = elapsed;
+    }
+
+    // Live reservoir depletion fill scale & newly-discovered lock-on beacon animation
     for (const res of sim.reservoirs) {
       const vis = this.reservoirVisuals.get(res.id);
-      if (vis && res.discovered) {
+      if (!vis) continue;
+      if (res.discovered) {
         vis.oilPocketMesh.scale.y = Math.max(0.15, res.remaining / res.capacity);
+      }
+      if (vis.revealAge >= 0) {
+        vis.revealAge += dt;
+        const t = vis.revealAge / 2.4;
+        if (t >= 1) {
+          vis.revealAge = -1;
+          vis.revealGroup.visible = false;
+        } else {
+          const ease = 1 - Math.pow(1 - t, 3);
+          const fade = t < 0.2 ? t / 0.2 : 1 - (t - 0.2) / 0.8;
+          vis.revealBeamMat.opacity = fade * 0.55;
+          vis.revealRingMat.opacity = fade * 0.9;
+          const ringScale = 1.2 + ease * (res.radius * CELL_SIZE * 0.95);
+          vis.revealRing.scale.set(ringScale, ringScale, 1);
+        }
       }
     }
 
-    // Live animated seismic survey rings
+    // Live animated GLSL seismic sonar waves
     if (sim.seismicPings.length === 0 && this.pingVisuals.size === 0) return;
 
+    const has3d = sim.unlockedTechs.includes('seismic_3d');
     this.livePingIds.clear();
     for (const ping of sim.seismicPings) {
       this.livePingIds.add(ping.id);
       let pv = this.pingVisuals.get(ping.id);
       if (!pv) {
-        const group = new THREE.Group();
-        group.position.set(gridToWorldX(ping.gx), 0.14, gridToWorldZ(ping.gz));
-        const topMat = new THREE.MeshBasicMaterial({
-          color: ping.foundCount > 0 ? '#ff8c00' : '#38bdf8',
-          transparent: true,
-          opacity: 1,
-          side: THREE.DoubleSide,
-        });
-        const subMat = new THREE.MeshBasicMaterial({
-          color: '#38bdf8',
-          transparent: true,
-          opacity: 0.7,
-          side: THREE.DoubleSide,
-        });
-        const topRing = addMesh(group, ringGeo(1.4, 1.75, 40), topMat, {
-          rot: [-Math.PI / 2, 0, 0],
-          noRaycast: true,
-        });
-        const subRing = addMesh(group, ringGeo(1.1, 1.35, 32), subMat, {
-          rot: [-Math.PI / 2, 0, 0],
-          noRaycast: true,
-        });
-        pv = { group, topRing, subRing, topMat, subMat };
+        pv = this.createPingVisual(
+          ping.gx,
+          ping.gz,
+          ping.foundCount,
+          ping.nearestBearingRad,
+          has3d
+        );
         this.pingVisuals.set(ping.id, pv);
-        this.pingsGroup.add(group);
+        this.pingsGroup.add(pv.group);
       }
 
-      const scale = 1 + ping.age * 4.5;
-      const opacity = Math.max(0, 1 - ping.age / 3.5);
-      pv.topRing.scale.set(scale, scale, 1);
-      pv.topMat.opacity = opacity;
-      pv.subRing.position.y = -ping.age * 2.2;
-      pv.subRing.scale.set(scale * 0.8, scale * 0.8, 1);
-      pv.subMat.opacity = opacity * 0.7;
+      const progress = Math.min(1, ping.age / 3.5);
+      pv.waveMat.uniforms.uProgress.value = progress;
+      pv.waveMat.uniforms.uTime.value = elapsed;
+
+      // Vertical impact pulse snaps up & fades rapidly (0..0.75s)
+      const beamT = Math.min(1, ping.age / 0.75);
+      pv.beamMesh.visible = beamT < 1;
+      if (beamT < 1) {
+        const bEase = 1 - Math.pow(1 - beamT, 3);
+        const sXZ = 1.0 - bEase * 0.55;
+        pv.beamMesh.scale.set(sXZ, 0.35 + bEase * 0.95, sXZ);
+        pv.beamMat.opacity = (1 - beamT) * 0.85;
+      }
+
+      // Subsurface downward acoustic scan cone expands through topsoil/sandstone/shale
+      const subT = Math.min(1, ping.age / 1.8);
+      pv.subConeMesh.visible = subT < 1;
+      if (subT < 1) {
+        const sEase = 1 - Math.pow(1 - subT, 2.5);
+        const coneR = 0.8 + sEase * pv.radiusWorld * 0.72;
+        const coneH = 0.6 + sEase * 7.6;
+        pv.subConeMesh.scale.set(coneR, coneH, coneR);
+        pv.subConeMesh.position.y = -coneH * 0.5;
+        pv.subConeMat.opacity = (1 - subT) * 0.34;
+      }
+
+      // Directional echo pointer smoothly pulses outward toward hidden reservoir
+      if (pv.bearingArrowMesh && pv.bearingMat) {
+        const pulse = (ping.age * 1.45) % 1;
+        const dist = pv.radiusWorld * (0.34 + pulse * 0.56);
+        pv.bearingArrowMesh.position.x = dist;
+        const fadeEnv = 1 - Math.max(0, (progress - 0.68) / 0.32);
+        const pulseAlpha = Math.sin(pulse * Math.PI);
+        pv.bearingMat.opacity = fadeEnv * (0.35 + 0.65 * pulseAlpha);
+      }
     }
 
     for (const [id, pv] of this.pingVisuals) {
       if (!this.livePingIds.has(id)) {
         this.pingsGroup.remove(pv.group);
-        pv.topMat.dispose();
-        pv.subMat.dispose();
+        pv.waveMat.dispose();
+        pv.beamMat.dispose();
+        pv.subConeMat.dispose();
+        pv.bearingMat?.dispose();
         this.pingVisuals.delete(id);
       }
     }
   }
 
   public dispose(): void {
+    for (const vis of this.reservoirVisuals.values()) {
+      vis.revealBeamMat.dispose();
+      vis.revealRingMat.dispose();
+    }
+    this.reservoirVisuals.clear();
     for (const pv of this.pingVisuals.values()) {
-      pv.topMat.dispose();
-      pv.subMat.dispose();
+      pv.waveMat.dispose();
+      pv.beamMat.dispose();
+      pv.subConeMat.dispose();
+      pv.bearingMat?.dispose();
     }
     this.pingVisuals.clear();
     for (const im of this.ownedInstanced) {

@@ -221,12 +221,23 @@ export function createMilestonesForScenario(scenarioId: ScenarioId): MilestoneTa
     {
       id: 'm1_distill',
       stage: 1,
-      labelZh: '建成常压分馏塔并用「智能连管 (P)」连通抽油机',
-      labelEn: 'Build Distiller & connect Smart Pipe (P) from Pumpjack',
+      labelZh: '建成常压分馏塔并用「智能连管 (P)」接入原油',
+      labelEn: 'Build Distiller & pipe crude oil from Pumpjack (P)',
       current: 0,
       target: 1,
-      rewardCash: 1800,
-      rewardEp: 12,
+      rewardCash: 1600,
+      rewardEp: 10,
+      completed: false,
+    },
+    {
+      id: 'm1_loader',
+      stage: 1,
+      labelZh: '建成装车台并将分馏塔的汽油/柴油管线接入装车台',
+      labelEn: 'Build Loading Bay & pipe Gasoline/Diesel from Distiller',
+      current: 0,
+      target: 1,
+      rewardCash: 1600,
+      rewardEp: 10,
       completed: false,
     },
     {
@@ -2065,8 +2076,15 @@ function updateMilestones(state: SimulationState): void {
   const hasConnectedDistiller =
     state.buildings.some((b) => b.kind === 'distillation_tower') &&
     state.pipes.some((p) => {
+      if (p.fluid !== 'crude') return false;
       const toB = state.buildings.find((b) => b.id === p.toBuildingId);
       return toB?.kind === 'distillation_tower';
+    });
+  const hasConnectedLoader =
+    state.buildings.some((b) => b.kind === 'loading_bay') &&
+    state.pipes.some((p) => {
+      const toB = state.buildings.find((b) => b.id === p.toBuildingId);
+      return toB?.kind === 'loading_bay';
     });
   const hasCracker = state.buildings.some((b) => b.kind === 'cat_cracker');
   const hasHds = state.buildings.some((b) => b.kind === 'desulfurizer');
@@ -2085,6 +2103,9 @@ function updateMilestones(state: SimulationState): void {
         break;
       case 'm1_distill':
         m.current = hasConnectedDistiller ? 1 : 0;
+        break;
+      case 'm1_loader':
+        m.current = hasConnectedLoader ? 1 : 0;
         break;
       case 'm1_sell':
         m.current = Math.min(m.target, Math.floor(state.stats.totalFuelSold));

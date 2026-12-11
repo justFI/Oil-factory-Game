@@ -144,21 +144,40 @@ export class ParticleManager {
   }
 
   public emitSeismicBurst(wx: number, wz: number): void {
-    for (let i = 0; i < 12; i++) {
-      const ang = this.rand() * Math.PI * 2;
-      const spd = 1.2 + this.rand() * 2.4;
+    // Tight radial ground-thumper dust ring + crisp micro-sparks (no chunky confetti!)
+    const ringCount = 12;
+    for (let i = 0; i < ringCount; i++) {
+      const ang = (i / ringCount) * Math.PI * 2 + (this.rand() - 0.5) * 0.2;
+      const spd = 2.6 + this.rand() * 1.4;
       this.spawn({
-        x: wx + (this.rand() - 0.5) * 0.6,
-        y: 0.22,
-        z: wz + (this.rand() - 0.5) * 0.6,
+        x: wx + Math.cos(ang) * 0.35,
+        y: 0.14,
+        z: wz + Math.sin(ang) * 0.35,
         vx: Math.cos(ang) * spd,
-        vy: 2.2 + this.rand() * 2.2,
+        vy: 0.65 + this.rand() * 0.55,
         vz: Math.sin(ang) * spd,
-        ttl: 0.5 + this.rand() * 0.3,
-        baseScale: 0.12 + this.rand() * 0.08,
-        gravity: -6.5,
-        drag: 1.4,
-        hex: this.rand() > 0.4 ? '#38bdf8' : '#f59e0b',
+        ttl: 0.36 + this.rand() * 0.18,
+        baseScale: 0.09 + this.rand() * 0.05,
+        gravity: -2.4,
+        drag: 3.4,
+        hex: this.rand() > 0.35 ? '#bae6fd' : '#e2e8f0',
+      });
+    }
+    for (let i = 0; i < 6; i++) {
+      const ang = this.rand() * Math.PI * 2;
+      const spd = 0.6 + this.rand() * 1.2;
+      this.spawn({
+        x: wx + (this.rand() - 0.5) * 0.25,
+        y: 0.2,
+        z: wz + (this.rand() - 0.5) * 0.25,
+        vx: Math.cos(ang) * spd,
+        vy: 3.2 + this.rand() * 1.8,
+        vz: Math.sin(ang) * spd,
+        ttl: 0.42 + this.rand() * 0.2,
+        baseScale: 0.065 + this.rand() * 0.035,
+        gravity: -5.5,
+        drag: 1.8,
+        hex: '#38bdf8',
       });
     }
   }

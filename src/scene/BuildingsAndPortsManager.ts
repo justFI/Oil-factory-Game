@@ -195,7 +195,7 @@ export class BuildingsAndPortsManager {
     'octa:0.36,0',
     () => new THREE.OctahedronGeometry(0.36, 0)
   );
-  private readonly geoPortHit = sphereGeo(0.72, 10, 10);
+  private readonly geoPortHit = sphereGeo(0.84, 10, 10);
   private readonly geoPortOrb = sphereGeo(1, 14, 14);
   private readonly geoPortCollar = ringGeo(0.38, 0.52, 20);
   private readonly geoCompatBeam = cylGeo(0.14, 0.3, 3.0, 12, 1, true);
@@ -223,6 +223,42 @@ export class BuildingsAndPortsManager {
 
   public getActivePortHitMeshes(): THREE.Mesh[] {
     return this.activePortHitMeshes;
+  }
+
+  /** Smart fallback when a player clicks a building body directly in Pipe mode */
+  public findBestPortForBuildingClick(
+    buildingId: string,
+    hitPoint: THREE.Vector3,
+    hasOrigin: boolean
+  ): { buildingId: string; portId: string; direction: 'in' | 'out'; isCompatible: boolean } | null {
+    const entry = this.buildingsMap.get(buildingId);
+    if (!entry || entry.portKeys.length === 0) return null;
+
+    let best: PortEntry | null = null;
+    let bestScore = Infinity;
+
+    for (const key of entry.portKeys) {
+      const pe = this.portsMap.get(key);
+      if (!pe || !pe.group.visible) continue;
+      if (hasOrigin && pe.isOrigin) continue;
+
+      const d2 = (pe.worldX - hitPoint.x) ** 2 + (pe.worldZ - hitPoint.z) ** 2;
+      // Strongly prefer compatible targets when an origin is already selected
+      const penalty = hasOrigin ? (pe.isCompatible ? 0 : 10000) : 0;
+      const score = d2 + penalty;
+      if (score < bestScore) {
+        bestScore = score;
+        best = pe;
+      }
+    }
+
+    if (!best) return null;
+    return {
+      buildingId: best.buildingId,
+      portId: best.port.id,
+      direction: best.port.direction,
+      isCompatible: best.isCompatible,
+    };
   }
 
   public syncBuildings(
@@ -546,10 +582,12 @@ export class BuildingsAndPortsManager {
       pe.compatGroup.visible = isCompatible;
       pe.originGroup.visible = isOrigin;
 
-      // Active hit sphere registration (only clickable ports in pipe mode!)
-      const clickable = inPipeMode && !isDimmed;
-      pe.hitSphere.visible = clickable;
-      if (clickable) {
+      // Active hit sphere registration (all visible ports in pipe mode, prioritized by compatibility)
+      pe.hitSphere.userData.isOrigin = isOrigin;
+      pe.hitSphere.userData.isCompatible = isCompatible;
+      pe.hitSphere.userData.isDimmed = isDimmed;
+      pe.hitSphere.visible = inPipeMode;
+      if (inPipeMode) {
         this.activePortHitMeshes.push(pe.hitSphere);
       }
 
@@ -880,7 +918,7 @@ export class BuildingsAndPortsManager {
         }
       }
 
-      entry.visual.update?.(elapsed, delta, b);
+      entry.visual.update?.(elapsed, delta, b, cameraPos);
 
       const showAlert = Boolean(b.alertKey && b.alertKey !== 'idle' && b.alertKey !== 'valve_held');
       entry.alertMesh.visible = showAlert;
